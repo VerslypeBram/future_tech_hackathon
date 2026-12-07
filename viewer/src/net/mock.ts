@@ -426,7 +426,7 @@ export function alarmPlanOf(map: SimMap): AlarmPlan {
       const i = y * W + x;
       if (cells[i] === CELL.WALL || cells[i] === CELL.OUTSIDE) continue;
       const dm = Math.hypot((x + 0.5) * cs - inside[0], (y + 0.5) * cs - inside[1]);
-      if (dm <= GLASS_RANGE && lineOfSight(am, ix, iy, x, y)) see.push(i);
+      if (d.side && dm <= GLASS_RANGE && lineOfSight(am, ix, iy, x, y)) see.push(i); // no sidelight: nothing to look through
       if (dm <= SNIFF_RANGE) sniff.push(i);
       if (dm <= 1.5) air.push(i);
     }
@@ -695,7 +695,7 @@ export function startMock(h: Handlers): { stop: () => void; send: (cmd: Command)
       const k = front === room ? -1 : back === room ? 1 : 0; // along n, out of the fire room
       if (!k) continue;
       for (const m of [1.2, 1.0, 1.5, 0.9]) {
-        const q: P2 = [d.c[0] + d.n[0] * m * k - d.u[0] * d.side * 0.35, d.c[1] + d.n[1] * m * k - d.u[1] * d.side * 0.35];
+        const q: P2 = [d.c[0] + d.n[0] * m * k + d.u[0] * d.hinge * 0.35, d.c[1] + d.n[1] * m * k + d.u[1] * d.hinge * 0.35];
         if (freeOnPlan(q) && reachable(q) && roomAt(q) !== room) { spots.push(q); break; }
       }
     }

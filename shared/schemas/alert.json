@@ -18,6 +18,15 @@
     "targetId": {
       "type": "string",
       "minLength": 1
+    },
+    "code": {
+      "enum": [
+        "DRONE_FAULT",
+        "DRONE_LOST",
+        "NO_SAFE_EXIT",
+        "COMMAND_REJECTED"
+      ],
+      "description": "Machine-readable reason, so clients can react without parsing text"
     }
   },
   "required": [

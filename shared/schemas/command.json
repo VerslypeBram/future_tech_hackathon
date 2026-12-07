@@ -3,7 +3,7 @@
   "$id": "https://github.com/VerslypeBram/future_tech_hackathon/shared/schemas/command.json",
   "title": "command (hub Command, client -> server)",
   "type": "object",
-  "description": "cell only for ignite, droneId only for cut_link; extinguish puts out every fire",
+  "description": "cell only for ignite, droneId only for cut_link and inject_fault (with fault); extinguish puts out every fire",
   "properties": {
     "type": {
       "enum": [
@@ -14,7 +14,8 @@
         "extinguish",
         "land_all",
         "cut_link",
-        "reset"
+        "reset",
+        "inject_fault"
       ]
     },
     "cell": {
@@ -30,6 +31,16 @@
     "droneId": {
       "type": "string",
       "minLength": 1
+    },
+    "fault": {
+      "enum": [
+        "motor",
+        "ranger",
+        "flow",
+        "temp_sensor",
+        "battery_drain",
+        "battery_empty"
+      ]
     }
   },
   "required": [
@@ -62,6 +73,21 @@
       "then": {
         "required": [
           "droneId"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "inject_fault"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "droneId",
+          "fault"
         ]
       }
     }
