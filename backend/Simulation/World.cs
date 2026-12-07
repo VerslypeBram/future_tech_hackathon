@@ -10,7 +10,7 @@ namespace Ignis.Backend.Simulation;
 /// Pure logic: no SignalR, no DI, no clock. Not thread-safe; the caller serializes access.
 /// Spread logic, the phase machine and the scenario build on top of this (issue #8).
 /// </summary>
-public class World
+public class World : IGrid
 {
     public static readonly HazardType[] HazardTypes = Enum.GetValues<HazardType>();
 
@@ -68,6 +68,10 @@ public class World
     public CellType CellAt(int cx, int cy) => _cells[Index(cx, cy)];
 
     /// <summary>Anything that is not a wall (floor, door, window, exit).</summary>
+    /// <summary>Can a person or drone path go through this cell (floor, door, exit; not walls or windows).</summary>
+    public bool IsWalkable(int cx, int cy)
+        => InBounds(cx, cy) && CellAt(cx, cy) is CellType.Floor or CellType.Door or CellType.Exit;
+
     public bool IsOpen(int cx, int cy) => InBounds(cx, cy) && CellAt(cx, cy) != CellType.Wall;
 
     /// <summary>Cell center in meters (contract: ((cx+0.5)*cellSize, (cy+0.5)*cellSize)).</summary>
