@@ -191,3 +191,6 @@ crazyflie-firmware/
 *.bin
 *.hex
 *.map
+
+# run-all.ps1: backend copy retargeted to the installed .NET SDK
+.run-backend/
