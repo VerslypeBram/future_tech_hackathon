@@ -288,12 +288,6 @@ export function Building({ map, wallOpacity, showLabels, showGround = true, know
       <group>
         <KnownTiles map={map} known={known} />
         <Segments segs={knownWalls ?? []} color={COLORS.wall} opacity={wallOpacity} />
-        {map.docks.map((d) => (
-          <mesh key={d.id} position={toThree(d.x, d.y, d.z + 0.05)}>
-            <cylinderGeometry args={[0.15, 0.15, 0.04, 24]} />
-            <meshStandardMaterial color="#333a44" />
-          </mesh>
-        ))}
         {map.exits.filter((e) => seen([e])).map(([cx, cy], i) => {
           const [x, y] = cellCenter(map, cx, cy);
           return (
@@ -374,14 +368,6 @@ export function Building({ map, wallOpacity, showLabels, showGround = true, know
           </Html>
         );
       })}
-
-      {/* docks */}
-      {map.docks.map((d) => (
-        <mesh key={d.id} position={toThree(d.x, d.y, d.z + 0.05)}>
-          <cylinderGeometry args={[0.15, 0.15, 0.04, 24]} />
-          <meshStandardMaterial color="#333a44" />
-        </mesh>
-      ))}
 
       {showLabels &&
         roomLabels.map((r) => (

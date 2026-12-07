@@ -6,6 +6,7 @@ import { useSimStore } from './store';
 import { connect } from './net/connection';
 import { Building } from './scene/Building';
 import { Drones } from './scene/Drones';
+import { Docks } from './scene/drones/Docks';
 import { Hazards } from './scene/Hazards';
 import { Hud } from './ui/Hud';
 import { FLOORS, FLOOR_H, floorLabel } from './building';
@@ -46,6 +47,10 @@ export default function App() {
     // live: only what the drones have scanned (state.knownCells), never the full map up front
     scannedOnly: { value: !isMock, label: 'enkel gescand' },
   });
+  // a Crazyflie is 10 cm across: true size is a few pixels in a 60 m building
+  const { droneScale } = useControls('Drones', {
+    droneScale: { value: 4, min: 1, max: 6, step: 0.5, label: 'schaal (1 = echt)' },
+  });
   // knownCells only grows, so its length is enough to know when to rebuild the set
   const known = useMemo(
     () => (scannedOnly ? new Set(useSimStore.getState().state?.knownCells ?? []) : null),
@@ -85,13 +90,14 @@ export default function App() {
           return (
             <group key={f} position={floorPos(m)}>
               <Building map={m} wallOpacity={wallOpacity} showLabels={showLabels && (floor !== 'all' || f === liveFloor)} showGround={f === 0 || floor !== 'all'} known={known && f === liveFloor ? known : null} />
+              <Docks map={m} live={!!map && f === liveFloor} scale={droneScale} />
             </group>
           );
         })}
         {map && (floor === 'all' || String(liveFloor) === floor) && (
           <group position={floorPos(map)}>
             <Hazards map={map} />
-            <Drones />
+            <Drones map={map} scale={droneScale} />
           </group>
         )}
 
