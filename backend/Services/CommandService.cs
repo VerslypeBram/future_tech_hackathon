@@ -2,6 +2,7 @@ using Ignis.Backend.DTOs;
 using Ignis.Backend.Interfaces;
 using Ignis.Backend.Models.Entities;
 using Ignis.Backend.Models.Enums;
+using Ignis.Backend.Simulation;
 
 namespace Ignis.Backend.Services;
 
@@ -33,16 +34,16 @@ public class CommandService : ICommandService
         switch (cmd.Type)
         {
             case CommandType.StartMapping:
-                _state.SetPhase(Phase.Mapping);
-                return new AlertDto(AlertLevel.Info, "Mapping gestart");
+                return Transition(PhaseEvent.StartMapping,
+                    new AlertDto(AlertLevel.Info, "Mapping gestart"));
 
             case CommandType.ApproveMap:
-                _state.SetPhase(Phase.ReadyForEmergency);
-                return new AlertDto(AlertLevel.Info, "Kaart goedgekeurd");
+                return Transition(PhaseEvent.ApproveMap,
+                    new AlertDto(AlertLevel.Info, "Kaart goedgekeurd"));
 
             case CommandType.TriggerAlarm:
-                _state.SetPhase(Phase.Alarm);
-                return new AlertDto(AlertLevel.Critical, "Brandalarm!");
+                return Transition(PhaseEvent.TriggerAlarm,
+                    new AlertDto(AlertLevel.Critical, "Brandalarm!"));
 
             case CommandType.Ignite:
                 if (cmd.Cell is not { Length: 2 }) return null;
@@ -53,7 +54,7 @@ public class CommandService : ICommandService
                 return new AlertDto(AlertLevel.Warning, $"Brand gestart op [{cmd.Cell[0]},{cmd.Cell[1]}]");
 
             case CommandType.LandAll:
-                _state.SetPhase(Phase.LandingAll);
+                Transition(PhaseEvent.LandAll, null);
                 foreach (var info in _registry.GetAll())
                     _ = _drones.LandAsync(info.Id);
                 return new AlertDto(AlertLevel.Critical, "Alle drones landen");
@@ -72,5 +73,27 @@ public class CommandService : ICommandService
             default:
                 return null;
         }
+    }
+
+    /// <summary>Apply a phase event via the phase machine; returns okAlert, or a warning if not allowed now.</summary>
+    private AlertDto? Transition(PhaseEvent ev, AlertDto? okAlert)
+    {
+        var current = _state.Phase;
+        if (PhaseMachine.TryTransition(current, ev, out var next))
+        {
+            _state.SetPhase(next);
+            return okAlert;
+        }
+
+        _logger.LogWarning("Phase event {Event} not allowed in phase {Phase}", ev, current);
+        return new AlertDto(AlertLevel.Warning, $"Niet mogelijk in fase {current}");
+    }
+
+    /// <summary>MAPPING -> MAPPING_COMPLETE; raised when coverage is reached (or by the dev endpoint).</summary>
+    public bool CompleteMapping()
+    {
+        if (!PhaseMachine.TryTransition(_state.Phase, PhaseEvent.MappingComplete, out var next)) return false;
+        _state.SetPhase(next);
+        return true;
     }
 }
