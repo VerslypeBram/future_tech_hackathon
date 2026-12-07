@@ -1,0 +1,115 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/VerslypeBram/future_tech_hackathon/shared/schemas/telemetry.json",
+  "title": "telemetry (WS /drones, drone -> backend, 20 Hz)",
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "telemetry"
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "x": {
+      "type": "number"
+    },
+    "y": {
+      "type": "number"
+    },
+    "z": {
+      "type": "number"
+    },
+    "vx": {
+      "type": "number"
+    },
+    "vy": {
+      "type": "number"
+    },
+    "vz": {
+      "type": "number"
+    },
+    "yaw": {
+      "type": "number",
+      "description": "deg"
+    },
+    "battery": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "ranger": {
+      "type": "object",
+      "properties": {
+        "front": {
+          "type": "number",
+          "minimum": 0,
+          "description": "m, multi-ranger deck"
+        },
+        "back": {
+          "type": "number",
+          "minimum": 0,
+          "description": "m, multi-ranger deck"
+        },
+        "left": {
+          "type": "number",
+          "minimum": 0,
+          "description": "m, multi-ranger deck"
+        },
+        "right": {
+          "type": "number",
+          "minimum": 0,
+          "description": "m, multi-ranger deck"
+        },
+        "up": {
+          "type": "number",
+          "minimum": 0,
+          "description": "m, multi-ranger deck"
+        }
+      },
+      "required": [
+        "front",
+        "back",
+        "left",
+        "right",
+        "up"
+      ],
+      "additionalProperties": false
+    },
+    "flowZ": {
+      "type": "number",
+      "minimum": 0,
+      "description": "m, flow deck height"
+    },
+    "hlState": {
+      "enum": [
+        "IDLE",
+        "TAKING_OFF",
+        "FLYING",
+        "LANDING",
+        "LANDED"
+      ]
+    },
+    "led": {
+      "type": "string",
+      "pattern": "^#[0-9a-fA-F]{6}$"
+    }
+  },
+  "required": [
+    "type",
+    "id",
+    "x",
+    "y",
+    "z",
+    "vx",
+    "vy",
+    "vz",
+    "yaw",
+    "battery",
+    "ranger",
+    "flowZ",
+    "hlState",
+    "led"
+  ],
+  "additionalProperties": false
+}

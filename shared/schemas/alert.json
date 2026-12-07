@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/VerslypeBram/future_tech_hackathon/shared/schemas/alert.json",
+  "title": "alert (hub Alert)",
+  "type": "object",
+  "properties": {
+    "level": {
+      "enum": [
+        "info",
+        "warning",
+        "critical"
+      ]
+    },
+    "text": {
+      "type": "string",
+      "minLength": 1
+    },
+    "targetId": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "required": [
+    "level",
+    "text"
+  ],
+  "additionalProperties": false
+}

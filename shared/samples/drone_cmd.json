@@ -1,0 +1,12 @@
+{
+  "type": "drone_cmd",
+  "id": "cf1",
+  "cmd": "go_to",
+  "args": {
+    "x": 19.25,
+    "y": 18.25,
+    "z": 1.2,
+    "yaw": 0,
+    "duration": 2.0
+  }
+}

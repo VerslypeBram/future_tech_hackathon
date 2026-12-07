@@ -1,0 +1,152 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/VerslypeBram/future_tech_hackathon/shared/schemas/drone_cmd.json",
+  "title": "drone_cmd (WS /drones, backend -> drone)",
+  "type": "object",
+  "description": "cflib-style high-level commander call",
+  "properties": {
+    "type": {
+      "const": "drone_cmd"
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "cmd": {
+      "enum": [
+        "takeoff",
+        "go_to",
+        "land",
+        "stop",
+        "set_led"
+      ]
+    },
+    "args": {
+      "type": "object",
+      "properties": {
+        "height": {
+          "type": "number",
+          "minimum": 0
+        },
+        "x": {
+          "type": "number"
+        },
+        "y": {
+          "type": "number"
+        },
+        "z": {
+          "type": "number"
+        },
+        "yaw": {
+          "type": "number"
+        },
+        "duration": {
+          "type": "number",
+          "minimum": 0
+        },
+        "rgb": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "type",
+    "id",
+    "cmd"
+  ],
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "cmd": {
+            "const": "takeoff"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "args"
+        ],
+        "properties": {
+          "args": {
+            "required": [
+              "height",
+              "duration"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "cmd": {
+            "const": "go_to"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "args"
+        ],
+        "properties": {
+          "args": {
+            "required": [
+              "x",
+              "y",
+              "z",
+              "duration"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "cmd": {
+            "const": "land"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "args"
+        ],
+        "properties": {
+          "args": {
+            "required": [
+              "duration"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "cmd": {
+            "const": "set_led"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "args"
+        ],
+        "properties": {
+          "args": {
+            "required": [
+              "rgb"
+            ]
+          }
+        }
+      }
+    }
+  ]
+}

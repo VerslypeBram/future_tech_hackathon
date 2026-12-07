@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/VerslypeBram/future_tech_hackathon/shared/schemas/heartbeat.json",
+  "title": "heartbeat (WS /drones, backend -> drone, >= 2 Hz)",
+  "type": "object",
+  "description": "No heartbeat for 2 s = drone auto-lands. cut_link stops it for one drone.",
+  "properties": {
+    "type": {
+      "const": "heartbeat"
+    },
+    "t": {
+      "type": "integer",
+      "minimum": 0
+    }
+  },
+  "required": [
+    "type",
+    "t"
+  ],
+  "additionalProperties": false
+}

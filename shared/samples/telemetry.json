@@ -1,0 +1,22 @@
+{
+  "type": "telemetry",
+  "id": "cf1",
+  "x": 8.15,
+  "y": 16.05,
+  "z": 1.2,
+  "vx": 0.25,
+  "vy": 0.1,
+  "vz": 0.0,
+  "yaw": 135.0,
+  "battery": 0.71,
+  "ranger": {
+    "front": 1.8,
+    "back": 3.2,
+    "left": 0.9,
+    "right": 2.4,
+    "up": 1.8
+  },
+  "flowZ": 1.2,
+  "hlState": "FLYING",
+  "led": "#00ff00"
+}

@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/VerslypeBram/future_tech_hackathon/shared/schemas/command.json",
+  "title": "command (hub Command, client -> server)",
+  "type": "object",
+  "description": "cell only for ignite, droneId only for cut_link",
+  "properties": {
+    "type": {
+      "enum": [
+        "start_mapping",
+        "approve_map",
+        "trigger_alarm",
+        "ignite",
+        "land_all",
+        "cut_link",
+        "reset"
+      ]
+    },
+    "cell": {
+      "type": "array",
+      "items": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "minItems": 2,
+      "maxItems": 2,
+      "description": "Grid cell [cx, cy]"
+    },
+    "droneId": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "required": [
+    "type"
+  ],
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "ignite"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "cell"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "cut_link"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "droneId"
+        ]
+      }
+    }
+  ]
+}
