@@ -15,7 +15,7 @@ import { dockFrames, padCenter } from './dockFrame';
 import { softDot, sweep } from './textures';
 
 const CONE_ANGLE = 0.42; // half angle of the escort light, rad
-const SCAN_R = 1.5; // matches the radius the mock marks as scanned
+const SCAN_R = 1.5; // visual footprint under a mapping drone (the mock scans up to 3 m by line of sight)
 const PROP_RPM = 60; // visual rad/s at full speed (looks right with the blur)
 const FLOOR_Y = 0.02;
 
@@ -42,7 +42,8 @@ function makeConeMaterial() {
       varying float vH;
       varying float vRim;
       void main() {
-        float a = pow(vH, 1.6) * 0.55 + 0.04;
+        // clamp: pow() of a slightly negative interpolated uv is NaN, and one NaN pixel turns the whole bloom pass black
+        float a = pow(clamp(vH, 0.0, 1.0), 1.6) * 0.55 + 0.04;
         a *= smoothstep(0.0, 0.6, vRim);
         gl_FragColor = vec4(uColor, a * uOpacity);
       }`,

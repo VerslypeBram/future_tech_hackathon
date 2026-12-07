@@ -16,7 +16,7 @@ const bracketMat = new THREE.MeshStandardMaterial({ color: '#d3d8de', roughness:
 const padMat = new THREE.MeshStandardMaterial({ color: '#2a2f37', roughness: 0.6, metalness: 0.2 });
 const inlayMat = new THREE.MeshStandardMaterial({ color: '#3b424d', roughness: 0.35, metalness: 0.6 });
 
-function Console({ frame, live, scale }: { frame: DockFrame; live: boolean; scale: number }) {
+function Console({ frame, live, scale, floor, liveFloor }: { frame: DockFrame; live: boolean; scale: number; floor: number; liveFloor: number }) {
   const ringMat = useMemo(
     () => new THREE.MeshStandardMaterial({ color: '#20242b', emissive: STATUS.empty.clone(), emissiveIntensity: 1.6, toneMapped: false }),
     [],
@@ -29,6 +29,7 @@ function Console({ frame, live, scale }: { frame: DockFrame; live: boolean; scal
     let status: keyof typeof STATUS = 'empty';
     if (live) {
       for (const dr of useSimStore.getState().state?.drones ?? []) {
+        if ((dr.floor ?? liveFloor) !== floor) continue;
         const dist = Math.hypot(dr.x - d.x, dr.y - d.y, dr.z - d.z);
         if (dr.mode === 'DOCKED' && dist < 0.5) { status = 'charging'; break; }
         if ((dr.mode === 'LAUNCHING' || dr.mode === 'RETURNING' || dr.mode === 'LANDING') && dist < 1.5) status = 'busy';
@@ -70,12 +71,12 @@ function Console({ frame, live, scale }: { frame: DockFrame; live: boolean; scal
   );
 }
 
-export function Docks({ map, live, scale }: { map: SimMap; live: boolean; scale: number }) {
+export function Docks({ map, live, scale, liveFloor = 0 }: { map: SimMap; live: boolean; scale: number; liveFloor?: number }) {
   const frames = useMemo(() => dockFrames(map), [map]);
   return (
     <group>
       {frames.map((f) => (
-        <Console key={f.dock.id} frame={f} live={live} scale={scale} />
+        <Console key={f.dock.id} frame={f} live={live} scale={scale} floor={map.floor ?? 0} liveFloor={liveFloor} />
       ))}
     </group>
   );

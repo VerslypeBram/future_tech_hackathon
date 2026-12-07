@@ -100,3 +100,10 @@ export function fireCluster(map: SimMap, n: number): P2[] {
   }
   return out;
 }
+
+/** The room the demo fire goes in by default: the biggest classroom. Used by the mock and the viewer's fire button. */
+export function demoFireCell(map: SimMap): P2 {
+  const room = map.rooms.filter((r) => r.id.startsWith('room')).sort((a, b) => b.cells.length - a.cells.length)[0];
+  const p = (room && roomPoint(map, room)) || [(map.width * map.cellSize) / 2, (map.height * map.cellSize) / 2];
+  return cellOf(map, p[0], p[1]);
+}

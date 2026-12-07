@@ -7,13 +7,16 @@ import { connect, sendCommand } from './net/connection';
 import { Building } from './scene/Building';
 import { Drones } from './scene/Drones';
 import { Docks } from './scene/drones/Docks';
+import { Detectors } from './scene/Detectors';
 import { Hazards } from './scene/Hazards';
 import { Persons } from './scene/Persons';
+import { Routes } from './scene/Routes';
 import { Effects, Lighting } from './scene/Lighting';
 import { riseMask } from './scene/hazards/rise';
 import { FIRE_QUALITY, type FireQuality } from './scene/hazards/Fire';
 import { fireCluster } from './net/planner';
 import { Hud } from './ui/Hud';
+import { Controls } from './ui/Controls';
 import { FLOORS, FLOOR_H, floorLabel } from './building';
 import type { SimMap } from './types';
 
@@ -40,6 +43,10 @@ export default function App() {
   const map = useSimStore((s) => s.map);
   const isMock = new URLSearchParams(window.location.search).get('mock') === '1';
   const knownCount = useSimStore((s) => s.state?.knownCells.length ?? 0);
+  // mock: the other floors' scans, summed up only to know when to rebuild their sets
+  const knownOtherCount = useSimStore((s) => Object.values(s.state?.knownByFloor ?? {}).reduce((n, a) => n + a.length, 0));
+  // while the drones map the floor it builds itself up from knownCells, also in mock (where the toggle is off)
+  const scanning = useSimStore((s) => s.state?.phase === 'PRE_MAPPING' || s.state?.phase === 'MAPPING' || s.state?.phase === 'MAPPING_COMPLETE');
   const { floor, wallOpacity, showLabels, showStats, scannedOnly } = useControls('Weergave', {
     floor: {
       value: 'all',
@@ -74,12 +81,19 @@ export default function App() {
   // drops to dpr 1 by itself when fps falls under ~45, 'zwakke laptop' pins it there
   const [autoDpr, setAutoDpr] = useState(1.5);
   const dpr = fx.lowPower ? 1 : autoDpr;
-  // knownCells only grows, so its length is enough to know when to rebuild the set
+  // knownCells only grows (until a reset), so its length is enough to know when to rebuild the set
+  const useKnown = scannedOnly || scanning;
   const known = useMemo(
-    () => (scannedOnly ? new Set(useSimStore.getState().state?.knownCells ?? []) : null),
+    () => (useKnown ? new Set(useSimStore.getState().state?.knownCells ?? []) : null),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [scannedOnly, knownCount],
+    [useKnown, knownCount],
   );
+  const knownOther = useMemo(() => {
+    if (!useKnown) return null;
+    const by = useSimStore.getState().state?.knownByFloor;
+    return by ? new Map(Object.entries(by).map(([f, cells]) => [Number(f), new Set(cells)])) : null;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [useKnown, knownOtherCount]);
 
   useEffect(() => connect(), []);
 
@@ -107,11 +121,15 @@ export default function App() {
         {floors.map((m) => {
           const f = m.floor ?? 0;
           if (floor !== 'all' && String(f) !== floor) return null;
-          if (known && f !== liveFloor) return null; // unscanned floors stay hidden live
+          // the live floor uses knownCells; other floors only have a scan in mock (knownByFloor), else stay hidden
+          const floorKnown = !known ? null : f === liveFloor ? known : knownOther?.get(f);
+          if (floorKnown === undefined) return null;
           return (
             <group key={f} position={floorPos(m)}>
-              <Building map={m} wallOpacity={wallOpacity} showLabels={showLabels && (floor !== 'all' || f === liveFloor)} showGround={f === 0 || floor !== 'all'} known={known && f === liveFloor ? known : null} />
-              <Docks map={m} live={!!map && f === liveFloor} scale={droneScale} />
+              <Building map={m} wallOpacity={wallOpacity} showLabels={showLabels && (floor !== 'all' || f === liveFloor)} showGround={f === 0 || floor !== 'all'} known={floorKnown} />
+              <Docks map={m} live={!!map} scale={droneScale} liveFloor={liveFloor} />
+              <Detectors map={m} known={floorKnown} />
+              {map && <Drones map={m} scale={droneScale} liveFloor={liveFloor} />}
             </group>
           );
         })}
@@ -119,8 +137,8 @@ export default function App() {
           <group position={floorPos(map)}>
             {/* live: firefighter view, only what the drones found; mock: the simulated truth */}
             <Hazards map={map} discoveredOnly={scannedOnly} rise={showAll ? rise : null} settings={fx} />
+            <Routes />
             <Persons discoveredOnly={scannedOnly} />
-            <Drones map={map} scale={droneScale} />
           </group>
         )}
 
@@ -130,6 +148,7 @@ export default function App() {
         {fx.bloom && <Effects multisampling={fx.lowPower ? 0 : 4} />}
       </Canvas>
       <Hud />
+      <Controls />
     </>
   );
 }

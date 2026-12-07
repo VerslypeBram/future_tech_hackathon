@@ -1,7 +1,9 @@
-import { useLayoutEffect, useMemo, useRef } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import { useFrame, useThree } from '@react-three/fiber';
 import { Html } from '@react-three/drei';
 import * as THREE from 'three';
 import { CELL, cellCenter, toThree, type SimMap, type Stair } from '../types';
+import { makeScanMaterial, STAGGER, UNKNOWN } from './scan';
 import { chaikin, contours, exteriorMask, wallSegments, type Pt } from './geometry';
 
 export const WALL_H = 2.6;
@@ -138,31 +140,114 @@ interface Props {
   known?: Set<number> | null;
 }
 
-/** Floor plates for the scanned walkable cells. */
-function KnownTiles({ map, known }: { map: SimMap; known: Set<number> }) {
+/** Reveal times per instance, kept across renders; reset when knownCells shrinks (mock restart, reset). */
+function useRevealTimes(n: number) {
+  return useMemo(() => ({ t: new Float32Array(n).fill(UNKNOWN), known: 0, init: false }), [n]);
+}
+
+/** The live floor's walls, all pieces in one instanced mesh; the scan shader hides the unknown ones. */
+function ScanWalls({ pieces, map, known, opacity }: { pieces: { s: Seg; cx: number; cy: number }[]; map: SimMap; known: Set<number>; opacity: number }) {
   const ref = useRef<THREE.InstancedMesh>(null);
-  const cap = map.width * map.height;
+  const scan = useMemo(() => makeScanMaterial({ color: COLORS.wall, roughness: 0.9 }, true), []);
+  const rev = useRevealTimes(pieces.length);
+  const attr = useMemo(() => new THREE.InstancedBufferAttribute(rev.t, 1), [rev]);
+  const clock = useThree((s) => s.clock);
+  useFrame(({ clock }) => (scan.uniforms.uTime.value = clock.elapsedTime));
+  useEffect(() => {
+    scan.material.transparent = opacity < 1;
+    scan.material.opacity = opacity;
+    scan.material.needsUpdate = true;
+  }, [scan, opacity]);
+
   useLayoutEffect(() => {
     const mesh = ref.current;
     if (!mesh) return;
+    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0);
+    pieces.forEach(({ s }, i) => {
+      q.setFromAxisAngle(up, s.angle);
+      m.compose(new THREE.Vector3(...s.pos), q, new THREE.Vector3(s.len, s.h, s.t));
+      mesh.setMatrixAt(i, m);
+    });
+    mesh.instanceMatrix.needsUpdate = true;
+    mesh.computeBoundingSphere();
+  }, [pieces]);
+
+  useLayoutEffect(() => {
+    const now = clock.elapsedTime;
+    // first run (floor shown, toggle flipped): what is already known is drawn solid, no replay
+    const first = !rev.init;
+    rev.init = true;
+    if (known.size < rev.known) rev.t.fill(UNKNOWN);
+    rev.known = known.size;
+    const W = map.width;
+    const near = (cx: number, cy: number) => {
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) if (known.has((cy + dy) * W + cx + dx)) return true;
+      return false;
+    };
+    let changed = false;
+    pieces.forEach((p, i) => {
+      if (rev.t[i] !== UNKNOWN || !near(p.cx, p.cy)) return;
+      rev.t[i] = first ? -100 : now + Math.random() * STAGGER;
+      changed = true;
+    });
+    if (changed || known.size === 0) attr.needsUpdate = true;
+  }, [known, pieces, map.width, rev, attr, clock]);
+
+  if (!pieces.length) return null;
+  return (
+    <instancedMesh ref={ref} args={[undefined, undefined, pieces.length]} material={scan.material} customDepthMaterial={scan.depth} castShadow receiveShadow frustumCulled={false}>
+      <boxGeometry args={[1, 1, 1]}>
+        <primitive object={attr} attach="attributes-aReveal" />
+      </boxGeometry>
+    </instancedMesh>
+  );
+}
+
+/** Floor plates for the scanned walkable cells; a slot is handed out the first time a cell is seen. */
+function ScanTiles({ map, known }: { map: SimMap; known: Set<number> }) {
+  const ref = useRef<THREE.InstancedMesh>(null);
+  const cap = map.width * map.height;
+  const scan = useMemo(() => makeScanMaterial({ color: COLORS.slab, roughness: 0.95 }, false), []);
+  const rev = useRevealTimes(cap);
+  const attr = useMemo(() => new THREE.InstancedBufferAttribute(rev.t, 1), [rev]);
+  const slots = useMemo(() => ({ of: new Map<number, number>() }), [cap]);
+  const clock = useThree((s) => s.clock);
+  useFrame(({ clock }) => (scan.uniforms.uTime.value = clock.elapsedTime));
+
+  useLayoutEffect(() => {
+    const mesh = ref.current;
+    if (!mesh) return;
+    const now = clock.elapsedTime;
+    const first = !rev.init;
+    rev.init = true;
+    if (known.size < rev.known) {
+      slots.of.clear();
+      rev.t.fill(UNKNOWN);
+    }
+    rev.known = known.size;
     const m = new THREE.Matrix4();
-    let n = 0;
     for (const i of known) {
+      if (slots.of.has(i)) continue;
       const c = map.cells[i];
       if (c === undefined || c === CELL.WALL || c === CELL.OUTSIDE) continue;
+      const n = slots.of.size;
+      slots.of.set(i, n);
       const cx = i % map.width, cy = (i - cx) / map.width;
       const [x, y] = cellCenter(map, cx, cy);
       m.makeTranslation(...toThree(x, y, 0.01));
-      mesh.setMatrixAt(n++, m);
+      mesh.setMatrixAt(n, m);
+      rev.t[n] = first ? -100 : now + Math.random() * STAGGER * 0.5;
     }
-    mesh.count = n;
+    mesh.count = slots.of.size;
     mesh.instanceMatrix.needsUpdate = true;
-    mesh.computeBoundingSphere();
-  }, [map, known]);
+    attr.needsUpdate = true;
+  }, [map, known, rev, attr, slots, clock]);
+
   return (
-    <instancedMesh ref={ref} args={[undefined, undefined, cap]} receiveShadow>
-      <boxGeometry args={[map.cellSize, 0.02, map.cellSize]} />
-      <meshStandardMaterial color={COLORS.slab} roughness={0.95} />
+    <instancedMesh ref={ref} args={[undefined, undefined, cap]} material={scan.material} receiveShadow frustumCulled={false}>
+      <boxGeometry args={[map.cellSize, 0.02, map.cellSize]}>
+        <primitive object={attr} attach="attributes-aReveal" />
+      </boxGeometry>
     </instancedMesh>
   );
 }
@@ -269,16 +354,6 @@ export function Building({ map, wallOpacity, showLabels, showGround = true, know
     [map],
   );
 
-  // live mode: a wall piece shows once a cell next to it has been scanned
-  const knownWalls = useMemo(() => {
-    if (!known) return null;
-    const W = map.width;
-    const near = (cx: number, cy: number) => {
-      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) if (known.has((cy + dy) * W + cx + dx)) return true;
-      return false;
-    };
-    return geo.wallPieces.filter((p) => near(p.cx, p.cy)).map((p) => p.s);
-  }, [geo, known, map.width]);
   // upper floors list their stairwells as exits: they lead down to the real exits
   const exitLabel = (map.floor ?? 0) === 0 ? 'EXIT' : 'TRAP';
   const seen = (cells: [number, number][]) => !known || cells.some(([x, y]) => known.has(y * map.width + x));
@@ -286,8 +361,8 @@ export function Building({ map, wallOpacity, showLabels, showGround = true, know
   if (known) {
     return (
       <group>
-        <KnownTiles map={map} known={known} />
-        <Segments segs={knownWalls ?? []} color={COLORS.wall} opacity={wallOpacity} />
+        <ScanTiles map={map} known={known} />
+        <ScanWalls pieces={geo.wallPieces} map={map} known={known} opacity={wallOpacity} />
         {map.exits.filter((e) => seen([e])).map(([cx, cy], i) => {
           const [x, y] = cellCenter(map, cx, cy);
           return (

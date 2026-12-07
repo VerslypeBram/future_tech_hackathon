@@ -87,6 +87,8 @@ export interface Drone {
   led: string;
   linkOk: boolean;
   sensors?: { tempC: number; coPpm: number };
+  /** optional (mock): the floor this drone is on when it is not the live map's floor */
+  floor?: number;
 }
 
 export interface Hazard {
@@ -117,6 +119,10 @@ export interface SimState {
   phase: Phase;
   coverage: number;
   knownCells: number[];
+  /** optional (mock): scanned cells of the other floors, keyed by floor number */
+  knownByFloor?: Record<string, number[]>;
+  /** optional (mock): ids of the fire/smoke detectors that went off (see detectorsOf in building.ts) */
+  detectorsTripped?: string[];
   drones: Drone[];
   hazards: Hazard[];
   persons: Person[];

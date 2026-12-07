@@ -14,7 +14,7 @@ export const RENDER_DELAY = 0.12;
 /** past the newest sample, keep moving at the last speed for at most this long */
 const MAX_EXTRAPOLATE = 0.2;
 /** a jump larger than this between two samples snaps instead of sliding (reset, teleport) */
-const SNAP_DIST = 3;
+const SNAP_DIST = 6; // the mock's fast-forwarded scan moves up to ~4.5 m per state
 const MAX_SAMPLES = 20;
 
 interface Sample {
