@@ -40,7 +40,8 @@ public class HazardSimulation
 
     private readonly World _world;
     private readonly HazardOptions _opt;
-    private readonly Random _rng;
+    private readonly int _seed;
+    private Random _rng;
     private const double Eps = 1e-9; // float drift when dt is not a multiple of the interval
     private double _fireAcc;
     private double _smokeAcc;
@@ -49,7 +50,16 @@ public class HazardSimulation
     {
         _world = world;
         _opt = options ?? new HazardOptions();
+        _seed = seed;
         _rng = new Random(seed);
+    }
+
+    /// <summary>Back to the start state of this seed (RNG and timers). Hazards on the world are cleared by the caller.</summary>
+    public void Reset()
+    {
+        _rng = new Random(_seed);
+        _fireAcc = 0;
+        _smokeAcc = 0;
     }
 
     private bool SmokeDue => _smokeAcc >= _opt.SmokeIntervalSeconds - Eps;

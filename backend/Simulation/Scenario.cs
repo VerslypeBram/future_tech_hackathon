@@ -23,12 +23,21 @@ public class Scenario
         var lab = FindRoom(map, "lab", "labo", "lab");
 
         // p1: the room 3 cell closest to the room's centre
-        var (px, py) = CenterCell(room3);
-        var (x, y) = World.CellCenter(px, py);
-        World.Persons.Add(new Person { Id = PersonId, X = x, Y = y, Status = PersonStatus.Trapped, Priority = 1 });
+        _personCell = CenterCell(room3);
 
         // Fire start: the lab cell furthest from every door/exit = the back of the lab
         FireStartCell = BackOfRoom(map, lab);
+
+        PlacePersons();
+    }
+
+    private readonly (int Cx, int Cy) _personCell;
+
+    private void PlacePersons()
+    {
+        World.Persons.Clear();
+        var (x, y) = World.CellCenter(_personCell.Cx, _personCell.Cy);
+        World.Persons.Add(new Person { Id = PersonId, X = x, Y = y, Status = PersonStatus.Trapped, Priority = 1 });
     }
 
     public MapDto Map { get; }
@@ -44,6 +53,31 @@ public class Scenario
     /// <summary>Light the scripted fire (the moment of the alarm).</summary>
     public void StartFire()
         => World.SetIntensity(HazardType.Fire, FireStartCell.Cx, FireStartCell.Cy, FireStartIntensity);
+
+    /// <summary>
+    /// Live ignition (the operator's "ignite" command): start a fire on any open floor/door/exit cell, at any time.
+    /// Returns false for walls, windows and cells outside the grid. An already burning cell is left as it is.
+    /// </summary>
+    public bool Ignite(int cx, int cy)
+    {
+        if (!World.InBounds(cx, cy)) return false;
+        if (World.CellAt(cx, cy) is not (CellType.Floor or CellType.Door or CellType.Exit)) return false;
+        if (!World.HasHazard(HazardType.Fire, cx, cy))
+            World.SetIntensity(HazardType.Fire, cx, cy, FireStartIntensity);
+        return true;
+    }
+
+    /// <summary>
+    /// Restore the initial scenario: phase PRE_MAPPING, no hazards, p1 trapped in room 3 again, and the RNG back at
+    /// its seed. Same seed => same course afterwards, every time.
+    /// </summary>
+    public void Reset()
+    {
+        World.ClearHazards();
+        World.Phase = Phase.PreMapping;
+        PlacePersons();
+        Hazards.Reset();
+    }
 
     // --- Room helpers ------------------------------------------------------
 
