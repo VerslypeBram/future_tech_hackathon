@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Canvas, useThree } from '@react-three/fiber';
 import { OrbitControls, PerformanceMonitor, Stats } from '@react-three/drei';
-import { button, useControls } from 'leva';
+import { Leva, button, useControls } from 'leva';
 import { useSimStore } from './store';
 import { connect, sendCommand } from './net/connection';
 import { Building } from './scene/Building';
@@ -17,6 +17,7 @@ import { FIRE_QUALITY, type FireQuality } from './scene/hazards/Fire';
 import { fireCluster } from './net/planner';
 import { Hud } from './ui/Hud';
 import { Controls } from './ui/Controls';
+import { levaTheme } from './ui/theme';
 import { FLOORS, FLOOR_H, floorLabel } from './building';
 import type { SimMap } from './types';
 
@@ -147,6 +148,7 @@ export default function App() {
         {showStats && <Stats />}
         {fx.bloom && <Effects multisampling={fx.lowPower ? 0 : 4} />}
       </Canvas>
+      <Leva theme={levaTheme} />
       <Hud />
       <Controls />
     </>
