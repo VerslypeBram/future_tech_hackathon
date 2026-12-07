@@ -1,12 +1,17 @@
 // Local mock of the backend: sends one `map` (the Penta ground floor), then
-// `state` at 10 Hz. One scripted scenario runs through every drone mode:
-//   cf1  launch, map, scan the fire, escort the trapped person out, return, dock
-//   cf2  launch, map, guide firefighters from an exit to the fire, battery low, land on the floor
-//   cf3  launch, map, inspect the glass facade, return, dock
-// `cut_link` (with droneId) makes a drone LOST, `land_all` lands every flying
-// drone, `reset` restarts. The scenario restarts by itself when it is done.
+// `state` at 10 Hz. Nothing happens by itself: every step is a command, the
+// same ones the real backend takes (the viewer's control buttons send them).
+//   start_mapping  the drones of every floor fly routes that see their whole floor (5x speed), dock again -> MAPPING_COMPLETE
+//   approve_map    -> READY_FOR_EMERGENCY
+//   ignite         fire in a cell of the ground floor (smoke drifts into the atrium, a gas leak follows);
+//                  a detector reached by fire or smoke goes off and sounds the alarm a few seconds later
+//   trigger_alarm  ground floor: cf1 scans the fire and escorts the trapped person out,
+//                  cf2 guides the firefighters in, cf3 inspects the facade; other floors search and return
+//   land_all, cut_link (droneId), reset
+// Drones off the ground floor carry a `floor` and their floor's scan goes in `knownByFloor` (mock-only extras).
 import mapJson from '../../../shared/map.json';
-import { cellOf, planPath, roomPoint } from './planner';
+import { FLOORS, detectorsOf } from '../building';
+import { cellOf, demoFireCell, planPath, roomPoint } from './planner';
 import { MockHazards } from './mockHazards';
 import { CELL, type Alert, type Command, type Drone, type DroneMode, type Hazard, type Person, type Phase, type Route, type SimMap, type SimState } from '../types';
 
@@ -23,9 +28,21 @@ const FLY_Z = 1.2;
 const SPEED = 1.0; // m/s while mapping
 const CLIMB = 0.5; // m/s vertical
 const TICK_MS = 100; // 10 Hz
-const FIRE_AT_S = 15;
-const SMOKE_IN_ATRIUM_S = FIRE_AT_S + 8;
-const GAS_AT_S = 25;
+/** the scan is played fast-forward: at least this many times real speed... */
+const MAP_SPEEDUP = 5;
+/** ...and faster where needed, so every floor is scanned in about this many seconds */
+const MAP_FLIGHT_S = 30;
+/** seconds the drones of the other floors search their floor during an alarm */
+const SEARCH_TOUR_S = 16;
+/** seconds from the first detector going off to the automatic alarm */
+const ALARM_DELAY_S = 4;
+/** smoke this thick in a detector's cell sets it off */
+const DETECT_SMOKE = 0.2;
+/** the multiranger sees walls this far away, but not through them */
+const SCAN_RANGE = 4.0;
+/** after the first fire: smoke starts pouring into the atrium, then a gas leak */
+const SMOKE_AFTER_S = 8;
+const GAS_AFTER_S = 10;
 const ESCORT_SPEED = 0.6; // walking pace
 const LED = { off: '#000000', map: '#00aaff', scan: '#ff4400', escort: '#22c55e', guide: '#8b5cf6', window: '#14b8a6' };
 
@@ -58,6 +75,22 @@ function samplePath(path: Vec3[], d: number, closed: boolean): { p: Vec3; yaw: n
     rest -= l;
   }
   return { p: path[path.length - 1], yaw: null };
+}
+
+/** The part of an open path still ahead after distance d, as floor points. */
+function pathAhead(path: Vec3[], d: number): P2[] {
+  let rest = Math.max(0, d);
+  for (let i = 0; i < path.length - 1; i++) {
+    const a = path[i], b = path[i + 1];
+    const l = dist3(a, b);
+    if (rest <= l) {
+      const t = l === 0 ? 0 : rest / l;
+      return [[a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t], ...path.slice(i + 1).map((p) => [p[0], p[1]] as P2)];
+    }
+    rest -= l;
+  }
+  const e = path[path.length - 1];
+  return [[e[0], e[1]], [e[0], e[1]]];
 }
 
 // ---------- scripted drone timelines ----------
@@ -197,117 +230,317 @@ function windowSpot(map: SimMap, near: P2): P2 | null {
   return best;
 }
 
-interface Scenario {
-  scripts: Script[];
-  firePt: P2;
-  fireCell: [number, number];
-  fireRoomName: string;
-  smokeCell: [number, number] | null;
-  gasCell: [number, number] | null;
-  person: { start: P2; foundAt: number; escortT0: number; escortT1: number; path: Vec3[]; exit: P2 };
-  guide: { t0: number; t1: number; path: P2[] } | null;
-  lowBatteryAt: number;
-  end: number;
+/** True when no wall or outside cell lies strictly between (x0, y0) and (x1, y1) on the grid (Bresenham). */
+function lineOfSight(map: SimMap, x0: number, y0: number, x1: number, y1: number): boolean {
+  const dx = Math.abs(x1 - x0), dy = -Math.abs(y1 - y0);
+  const sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1;
+  let err = dx + dy, x = x0, y = y0;
+  while (x !== x1 || y !== y1) {
+    const e2 = 2 * err;
+    if (e2 >= dy) { err += dy; x += sx; }
+    if (e2 <= dx) { err += dx; y += sy; }
+    if (x === x1 && y === y1) return true;
+    const c = map.cells[y * map.width + x];
+    if (c === CELL.WALL || c === CELL.OUTSIDE) return false;
+  }
+  return true;
 }
 
-function buildScenario(map: SimMap): Scenario {
-  const tours = buildTours(map);
-  const docks = map.docks.slice(0, 3);
-  const bigRooms = map.rooms.filter((r) => r.id.startsWith('room')).sort((a, b) => b.cells.length - a.cells.length);
-  const fireRoom = bigRooms[0];
-  const gasPt = bigRooms[1] ? roomPoint(map, bigRooms[1]) : null;
-  const firePt: P2 = (fireRoom && roomPoint(map, fireRoom)) || [map.width * map.cellSize / 2, map.height * map.cellSize / 2];
-  const fireCell = cellOf(map, firePt[0], firePt[1]);
-  const pc = fireRoom?.cells.find((c, i, all) => i >= Math.floor(all.length * 0.15) && map.cells[c[1] * map.width + c[0]] === CELL.FLOOR) ?? fireCell;
-  const personPt: P2 = [(pc[0] + 0.5) * map.cellSize, (pc[1] + 0.5) * map.cellSize];
-  const atrium = map.rooms.find((r) => r.id === 'atrium');
-  const atriumPt = atrium ? roomPoint(map, atrium) : null;
 
-  const start = (i: number): Script => {
-    const d = docks[i];
-    return new Script(map, [d.x, d.y, d.z]);
+/**
+ * The plan the drones fly on: the traced floor plans show some rooms without a door, so
+ * for each closed room the shortest way through its wall to the rest of the floor (at most 30
+ * cells, 15 m: some plans trace solid blocks between rooms) is opened as a door. Only the mock's flying and scanning use this copy;
+ * the viewer draws the plan as it is.
+ */
+const flightCache = new WeakMap<SimMap, SimMap>();
+export function flightMapOf(map: SimMap): SimMap {
+  const hit = flightCache.get(map);
+  if (hit) return hit;
+  const { width: W, height: H } = map;
+  const cells = map.cells.slice();
+  const fm: SimMap = { ...map, cells };
+  const walk = (c: number) => c === CELL.FLOOR || c === CELL.DOOR || c === CELL.EXIT;
+  const NB = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+  for (let round = 0; round < 200; round++) {
+    const closed = closedCells(fm);
+    if (!closed.length) break;
+    // reachable cells
+    const isClosed = new Uint8Array(W * H);
+    for (const i of closed) isClosed[i] = 1;
+    // grow one closed room (the component of its first cell) through walls until open floor
+    const start = closed[0];
+    const comp: number[] = [start];
+    const inComp = new Uint8Array(W * H);
+    inComp[start] = 1;
+    for (let k = 0; k < comp.length; k++) {
+      const c = comp[k], x = c % W, y = (c - x) / W;
+      for (const [dx, dy] of NB) {
+        const nx = x + dx, ny = y + dy, j = ny * W + nx;
+        if (nx < 0 || ny < 0 || nx >= W || ny >= H || inComp[j] || !isClosed[j]) continue;
+        inComp[j] = 1;
+        comp.push(j);
+      }
+    }
+    const prev = new Int32Array(W * H).fill(-1);
+    const depth = new Uint8Array(W * H);
+    let ring = comp.slice();
+    for (const c of comp) prev[c] = c;
+    let hitCell = -1;
+    for (let d = 1; d <= 30 && ring.length && hitCell < 0; d++) {
+      const next: number[] = [];
+      for (const c of ring) {
+        const x = c % W, y = (c - x) / W;
+        for (const [dx, dy] of NB) {
+          const nx = x + dx, ny = y + dy, j = ny * W + nx;
+          if (nx < 0 || ny < 0 || nx >= W || ny >= H || prev[j] >= 0) continue;
+          const v = cells[j];
+          if (walk(v) && !isClosed[j]) { prev[j] = c; hitCell = j; break; }
+          if (v !== CELL.WALL && v !== CELL.WINDOW) continue; // never through the outside
+          prev[j] = c;
+          depth[j] = d;
+          next.push(j);
+        }
+        if (hitCell >= 0) break;
+      }
+      ring = next;
+    }
+    if (hitCell < 0) {
+      // walled in for good: leave it, the end of the scan adds it from the plan
+      for (const c of comp) cells[c] = CELL.WALL;
+      continue;
+    }
+    for (let c = prev[hitCell]; !inComp[c]; c = prev[c]) cells[c] = CELL.DOOR;
+    closedCache.delete(fm);
+  }
+  // cells turned to wall above were only to stop the loop; put them back
+  for (let i = 0; i < cells.length; i++) if (cells[i] === CELL.WALL && map.cells[i] !== CELL.WALL) cells[i] = map.cells[i];
+  closedCache.delete(fm);
+  flightCache.set(fm, fm);
+  flightCache.set(map, fm);
+  return fm;
+}
+
+/**
+ * Scan routes that cover a floor: all drones of the floor share what is still unseen, and
+ * the drone with the shortest route so far keeps flying to the nearest walkable cell nobody
+ * has seen yet. That balances the work between them. "Seen" is the same line-of-sight scan
+ * the mock does in flight, a bit shorter for margin. The last few percent (corners behind
+ * corners) are only left out when COVER_DONE is below 1.
+ */
+const COVER_DONE = 1;
+
+/** Walkable cells no drone can get to from the docks: rooms the traced plan shows without a door. */
+const closedCache = new WeakMap<SimMap, number[]>();
+function closedCells(map: SimMap): number[] {
+  const hit = closedCache.get(map);
+  if (hit) return hit;
+  const { width: W, height: H, cells } = map;
+  const walk = (i: number) => cells[i] === CELL.FLOOR || cells[i] === CELL.DOOR || cells[i] === CELL.EXIT;
+  const reach = new Uint8Array(W * H);
+  const st = map.docks.map((d) => { const [x, y] = cellOf(map, d.x, d.y); return y * W + x; }).filter((c) => c >= 0 && c < W * H && walk(c));
+  for (const c of st) reach[c] = 1;
+  while (st.length) {
+    const c = st.pop()!;
+    const x = c % W, y = (c - x) / W;
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const nx = x + dx, ny = y + dy, j = ny * W + nx;
+      if (nx < 0 || ny < 0 || nx >= W || ny >= H || reach[j] || !walk(j)) continue;
+      reach[j] = 1;
+      st.push(j);
+    }
+  }
+  const out: number[] = [];
+  for (let i = 0; i < cells.length; i++) if (walk(i) && !reach[i]) out.push(i);
+  closedCache.set(map, out);
+  return out;
+}
+const coverCache = new WeakMap<SimMap, P2[][]>();
+export function coverageRoutes(map: SimMap): P2[][] {
+  const hit = coverCache.get(map);
+  if (hit) return hit;
+  const { width: W, height: H, cells, cellSize: cs } = map;
+  const N = W * H;
+  const walk = (i: number) => cells[i] === CELL.FLOOR || cells[i] === CELL.DOOR || cells[i] === CELL.EXIT;
+  const NB = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+  const docks = map.docks.map((d) => { const [x, y] = cellOf(map, d.x, d.y); return y * W + x; });
+  // what can be reached from the docks at all
+  const reach = new Uint8Array(N);
+  let q = docks.filter((c) => c >= 0 && c < N && walk(c));
+  for (const c of q) reach[c] = 1;
+  let total = q.length;
+  while (q.length) {
+    const next: number[] = [];
+    for (const c of q) {
+      const x = c % W, y = (c - x) / W;
+      for (const [dx, dy] of NB) {
+        const nx = x + dx, ny = y + dy, j = ny * W + nx;
+        if (nx < 0 || ny < 0 || nx >= W || ny >= H || reach[j] || !walk(j)) continue;
+        reach[j] = 1;
+        total++;
+        next.push(j);
+      }
+    }
+    q = next;
+  }
+  const seen = new Uint8Array(N);
+  let seenCount = 0;
+  const r = Math.floor((SCAN_RANGE * 0.85) / cs);
+  const look = (c: number) => {
+    const cx = c % W, cy = (c - cx) / W;
+    for (let y = cy - r; y <= cy + r; y++)
+      for (let x = cx - r; x <= cx + r; x++) {
+        if (x < 0 || y < 0 || x >= W || y >= H || (x - cx) ** 2 + (y - cy) ** 2 > r * r) continue;
+        const i = y * W + x;
+        if (!seen[i] && lineOfSight(map, cx, cy, x, y)) { seen[i] = 1; if (reach[i]) seenCount++; }
+      }
   };
-  const launch = (s: Script, at: number) => {
-    s.hold('DOCKED', at - s.t).line('LAUNCHING', [s.pos[0], s.pos[1], FLY_Z], CLIMB);
+  /** how many reachable unseen cells a drone at c would see */
+  const gain = (c: number) => {
+    const cx = c % W, cy = (c - cx) / W;
+    let g = 0;
+    for (let y = cy - r; y <= cy + r; y++)
+      for (let x = cx - r; x <= cx + r; x++) {
+        if (x < 0 || y < 0 || x >= W || y >= H || (x - cx) ** 2 + (y - cy) ** 2 > r * r) continue;
+        const i = y * W + x;
+        if (reach[i] && !seen[i] && lineOfSight(map, cx, cy, x, y)) g++;
+      }
+    return g;
   };
-  const goHome = (s: Script, i: number) => {
-    const d = docks[i];
-    s.fly('RETURNING', [d.x, d.y], 1.2).line('RETURNING', [d.x, d.y, d.z + 0.25], CLIMB).line('LANDING', [d.x, d.y, d.z], 0.15);
+  const prev = new Int32Array(N);
+  /**
+   * The next spot to fly to from c: of the unseen cells close by (walking), the one that
+   * shows the most new floor per meter flown. Path back in prev; null when nothing is left.
+   */
+  const nextSpot = (c: number) => {
+    prev.fill(-1);
+    prev[c] = c;
+    let ring = [c], dist = 0, firstAt = -1;
+    const cand: { cell: number; dist: number }[] = [];
+    while (ring.length && (firstAt < 0 || dist <= firstAt + 10)) {
+      const next: number[] = [];
+      for (const k of ring) {
+        if (reach[k] && !seen[k]) {
+          if (firstAt < 0) firstAt = dist;
+          cand.push({ cell: k, dist });
+        }
+        const x = k % W, y = (k - x) / W;
+        for (const [dx, dy] of NB) {
+          const nx = x + dx, ny = y + dy, j = ny * W + nx;
+          if (nx < 0 || ny < 0 || nx >= W || ny >= H || prev[j] >= 0 || !walk(j)) continue;
+          prev[j] = k;
+          next.push(j);
+        }
+      }
+      ring = next;
+      dist++;
+    }
+    if (!cand.length) return null;
+    // a candidate a couple of cells deeper than the unseen edge sees more: try every few
+    const step = Math.max(1, Math.floor(cand.length / 40));
+    let best = cand[0], bs = -1;
+    for (let i = 0; i < cand.length; i += step) {
+      const sc = gain(cand[i].cell) / (cand[i].dist + 6);
+      if (sc > bs) { bs = sc; best = cand[i]; }
+    }
+    return best;
   };
-
-  // cf1: map, scan the fire, escort the person out, back to the dock
-  const s1 = start(0);
-  launch(s1, 2);
-  s1.loop('MAPPING', tours[0], FIRE_AT_S + 5 - s1.t, SPEED, LED.map);
-  s1.fly('SCANNING', firePt, 1.2, LED.scan).orbit('SCANNING', firePt, 0.9, 5, LED.scan);
-  const foundAt = s1.t;
-  s1.fly('SCANNING', personPt, 0.8, LED.scan).hold('ESCORTING_PERSON', 2, LED.escort);
-  const exit = nearestExit(map, personPt);
-  const escortT0 = s1.t;
-  const escortPath: Vec3[] = [s1.pos, ...planPath(map, personPt, exit).map(([x, y]) => [x, y, FLY_Z] as Vec3)];
-  s1.fly('ESCORTING_PERSON', exit, ESCORT_SPEED, LED.escort);
-  const escortT1 = s1.t;
-  s1.hold('ESCORTING_PERSON', 2.5, LED.escort);
-  goHome(s1, 0);
-
-  // cf2: map, then lead firefighters from the exit closest to the fire, battery runs low, lands on the floor
-  const s2 = start(1);
-  launch(s2, 4);
-  s2.loop('MAPPING', tours[1], 30 - s2.t, SPEED, LED.map);
-  const fireExit = nearestExit(map, firePt);
-  s2.fly('MAPPING', fireExit, 1.2, LED.map).hold('GUIDING_FIREFIGHTERS', 3, LED.guide);
-  const guideT0 = s2.t;
-  const guidePath = planPath(map, fireExit, firePt);
-  s2.fly('GUIDING_FIREFIGHTERS', firePt, 0.8, LED.guide);
-  const guideT1 = s2.t;
-  s2.hold('GUIDING_FIREFIGHTERS', 3, LED.guide);
-  const lowBatteryAt = s2.t;
-  s2.line('LANDING', [s2.pos[0], s2.pos[1], 0], 0.35);
-  s2.final = 'LANDED';
-
-  // cf3: map, inspect the glass facade, back to the dock
-  const s3 = start(2);
-  launch(s3, 6);
-  s3.loop('MAPPING', tours[2], 26 - s3.t, SPEED, LED.map);
-  const win = windowSpot(map, [docks[2].x, docks[2].y]) ?? atriumPt;
-  if (win) s3.fly('MAPPING', win, 1.2, LED.map).hold('WINDOW_INSPECTION', 7, LED.window);
-  goHome(s3, 2);
-
-  const scripts = [s1, s2, s3];
-  return {
-    scripts,
-    firePt,
-    fireCell,
-    fireRoomName: fireRoom?.name ?? 'het gebouw',
-    smokeCell: atriumPt ? cellOf(map, atriumPt[0], atriumPt[1]) : null,
-    gasCell: gasPt ? cellOf(map, gasPt[0], gasPt[1]) : null,
-    person: { start: personPt, foundAt, escortT0, escortT1, path: escortPath, exit },
-    guide: { t0: guideT0, t1: guideT1, path: guidePath },
-    lowBatteryAt,
-    end: Math.max(...scripts.map((s) => s.t)) + 8,
-  };
+  const cur = docks.slice();
+  const len = docks.map(() => 0);
+  const routes: P2[][] = docks.map(() => []);
+  const ok = docks.map((c) => c >= 0 && c < N && walk(c));
+  docks.forEach((c, k) => ok[k] && look(c));
+  for (let guard = 0; guard < 3000 && seenCount < total * COVER_DONE; guard++) {
+    // the drone with the least flying so far takes the next spot
+    let k = -1;
+    for (let i = 0; i < docks.length; i++) if (ok[i] && (k < 0 || len[i] < len[k])) k = i;
+    if (k < 0) break;
+    const n = nextSpot(cur[k]);
+    if (!n) { ok[k] = false; continue; }
+    for (let c = n.cell; c !== cur[k]; c = prev[c]) if (!seen[c]) look(c);
+    look(n.cell);
+    const tx = n.cell % W;
+    routes[k].push([(tx + 0.5) * cs, ((n.cell - tx) / W + 0.5) * cs]);
+    len[k] += n.dist * cs;
+    cur[k] = n.cell;
+  }
+  coverCache.set(map, routes);
+  return routes;
 }
 
 // ---------- the mock backend ----------
 
+interface MockDrone {
+  id: string;
+  floor: number;
+  map: SimMap;
+  dock: Vec3;
+  /** current flight: a script and the mock time it started; null when docked */
+  flight: { s: Script; t0: number } | null;
+  battery: number;
+}
+
+interface Escort {
+  t0: number; // mock time the alarm flights started
+  foundAt: number;
+  escortT0: number;
+  escortT1: number;
+  path: Vec3[];
+  exit: P2;
+}
+
+const toCell = (map: SimMap, p: P2): [number, number] => cellOf(map, p[0], p[1]);
+const cellPt = (map: SimMap, c: [number, number]): P2 => [(c[0] + 0.5) * map.cellSize, (c[1] + 0.5) * map.cellSize];
+
 export function startMock(h: Handlers): { stop: () => void; send: (cmd: Command) => void } {
   const map = mapJson as unknown as SimMap;
-  const sc = buildScenario(map);
-  const ids = sc.scripts.map((_, i) => `cf${i + 1}`);
-  const floorCells = map.cells.reduce((n, c) => (c === CELL.WALL || c === CELL.OUTSIDE ? n : n + 1), 0);
-  const known = new Set<number>();
+  const liveFloor = map.floor ?? 0;
+  const floors = FLOORS.map((f) => ((f.floor ?? 0) === liveFloor ? map : f));
+  // coverage counts the cells a person can stand on (floor, door, exit), like the per-floor scan
+  const standable = (c: number) => c === CELL.FLOOR || c === CELL.DOOR || c === CELL.EXIT;
+  const walkableCount = (m: SimMap) => m.cells.reduce((n, c) => (standable(c) ? n + 1 : n), 0);
+  const totalCells = floors.reduce((n, m) => n + walkableCount(m), 0);
+
+  // the ground floor's drones are cf1..cf3 (the alarm scenario uses them), the other floors follow
+  const drones: MockDrone[] = [];
+  for (const m of [map, ...floors.filter((f) => f !== map)])
+    for (const d of m.docks) drones.push({ id: `cf${drones.length + 1}`, floor: m.floor ?? 0, map: m, dock: [d.x, d.y, d.z], flight: null, battery: 0.95 - drones.length * 0.01 });
+  const tours = new Map(floors.map((m) => [m, buildTours(m)]));
+
+  // the trapped person, in the default fire room
+  const fireRoom = map.rooms.filter((r) => r.id.startsWith('room')).sort((a, b) => b.cells.length - a.cells.length)[0];
+  const fc = demoFireCell(map);
+  const pc = fireRoom?.cells.find((c, i, all) => i >= Math.floor(all.length * 0.15) && map.cells[c[1] * map.width + c[0]] === CELL.FLOOR) ?? fc;
+  const personPt = cellPt(map, pc);
+  const atrium = map.rooms.find((r) => r.id === 'atrium');
+  const atriumPt = atrium ? roomPoint(map, atrium) : null;
+  const gasRoom = map.rooms.filter((r) => r.id.startsWith('room')).sort((a, b) => b.cells.length - a.cells.length)[1];
+  const gasPt = gasRoom ? roomPoint(map, gasRoom) : null;
+
+  const known = new Map<number, Set<number>>(floors.map((m) => [m.floor ?? 0, new Set<number>()]));
   const hz = new MockHazards(map);
-  let lastT = 0;
-  /** drones whose link was cut: frozen pose at that time */
   const lost = new Map<string, { p: Vec3; yaw: number }>();
-  /** land_all: time it was sent, and each flying drone's pose at that moment */
-  let landAll: { t: number; from: Map<string, { p: Vec3; yaw: number }>; docked: Set<string> } | null = null;
+  let phase: Phase = 'PRE_MAPPING';
+  let landAll: { t: number; from: Map<string, { p: Vec3; yaw: number }> } | null = null;
+  let firstFire = -1; // mock time of the first ignite
+  let escort: Escort | null = null;
+  let person: Person = { id: 'p1', x: personPt[0], y: personPt[1], status: 'TRAPPED', discovered: false, priority: 1 };
+  let guide: { t0: number; t1: number; path: P2[] } | null = null;
   const fired = new Set<string>();
+  const detectors = detectorsOf(map);
+  const tripped = new Set<string>();
+  let alarmAt = -1; // mock time the automatic alarm goes, after the first detector
   let t0 = performance.now();
+  let lastT = 0;
   let tick = 0;
+  const now = () => (performance.now() - t0) / 1000;
 
   h.onMap(map);
-  h.onAlert({ level: 'info', text: 'Mock mode: lokale simulatie actief' });
+  h.onAlert({ level: 'info', text: 'Mock mode: wacht op jouw commando’s' });
+  // plan the scan routes ahead, one floor per idle moment, so Start scan does not stall
+  const idle = (fn: () => void) => ('requestIdleCallback' in window ? window.requestIdleCallback(fn) : setTimeout(fn, 200));
+  const planAhead = (k: number) => k < floors.length && idle(() => { coverageRoutes(flightMapOf(floors[k])); planAhead(k + 1); });
+  planAhead(0);
 
   const once = (key: string, a: Alert) => {
     if (fired.has(key)) return;
@@ -317,103 +550,253 @@ export function startMock(h: Handlers): { stop: () => void; send: (cmd: Command)
 
   const restart = () => {
     hz.reset();
-    lastT = 0;
-    known.clear();
+    for (const s of known.values()) s.clear();
     lost.clear();
     landAll = null;
+    firstFire = -1;
+    escort = null;
+    guide = null;
+    person = { id: 'p1', x: personPt[0], y: personPt[1], status: 'TRAPPED', discovered: false, priority: 1 };
     fired.clear();
+    tripped.clear();
+    alarmAt = -1;
+    for (const d of drones) { d.flight = null; d.battery = 0.95; }
+    phase = 'PRE_MAPPING';
     t0 = performance.now();
+    lastT = 0;
   };
 
-  const battery = (i: number, t: number) => (i === 1 ? Math.max(0.12, 0.95 - t * 0.0125) : Math.max(0.2, 0.98 - t * 0.003));
+  const flying = (d: MockDrone, t: number) => !!d.flight && t < d.flight.t0 + d.flight.s.t;
 
-  const droneAt = (i: number, t: number): Drone => {
-    const id = ids[i];
-    const sensors = { tempC: 21, coPpm: 0 };
-    const base = { id, battery: battery(i, t), sensors };
-    const l = lost.get(id);
+  const start = (d: MockDrone, t: number, launchAt: number) => {
+    const s = new Script(d.map, d.dock);
+    s.hold('DOCKED', launchAt).line('LAUNCHING', [d.dock[0], d.dock[1], FLY_Z], CLIMB);
+    d.flight = { s, t0: t };
+    return s;
+  };
+  const goHome = (s: Script, d: MockDrone) => {
+    s.fly('RETURNING', [d.dock[0], d.dock[1]], 1.2).line('RETURNING', [d.dock[0], d.dock[1], d.dock[2] + 0.25], CLIMB).line('LANDING', d.dock, 0.15);
+  };
+  const tourOf = (d: MockDrone) => {
+    const list = tours.get(d.map) ?? [];
+    const i = d.map.docks.findIndex((k) => k.x === d.dock[0] && k.y === d.dock[1]);
+    return list[i] ?? list[0];
+  };
+
+  /** one drone's scan flight: launch, its coverage route, back to the dock, all `x` times real speed */
+  const scanScript = (d: MockDrone, k: number, x: number) => {
+    const s = new Script(flightMapOf(d.map), d.dock);
+    s.hold('DOCKED', 0.3 + k * 0.6).line('LAUNCHING', [d.dock[0], d.dock[1], FLY_Z], CLIMB * x);
+    const i = d.map.docks.findIndex((q) => q.x === d.dock[0] && q.y === d.dock[1]);
+    for (const wp of coverageRoutes(flightMapOf(d.map))[i] ?? []) s.fly('MAPPING', wp, SPEED * x, LED.map);
+    s.fly('RETURNING', [d.dock[0], d.dock[1]], 1.2 * x).line('RETURNING', [d.dock[0], d.dock[1], d.dock[2] + 0.25], CLIMB * x).line('LANDING', d.dock, 0.15 * x);
+    return s;
+  };
+
+  const startMapping = (t: number) => {
+    const factors: number[] = [];
+    for (const fl of floors) {
+      const team = drones.filter((d) => d.map === fl);
+      // how long the longest route takes at real speed decides this floor's fast-forward
+      const real = Math.max(0, ...team.map((d, k) => scanScript(d, k, 1).t));
+      // capped: past ~50 m/s a drone jumps more than the viewer's snap distance between two 10 Hz states
+      const x = Math.min(45, Math.max(MAP_SPEEDUP, Math.ceil(real / MAP_FLIGHT_S)));
+      factors.push(x);
+      team.forEach((d, k) => (d.flight = { s: scanScript(d, k, x), t0: t }));
+    }
+    phase = 'MAPPING';
+    h.onAlert({ level: 'info', text: `Scan gestart: ${drones.length} drones op ${floors.length} verdiepingen (${Math.min(...factors)}x tot ${Math.max(...factors)}x versneld)` });
+  };
+
+  const startAlarm = (t: number) => {
+    phase = 'ALARM';
+    // where the fire is: the first burning cell, or the default fire room
+    const burning = hz.hazards().find((x) => x.type === 'fire');
+    const firePt = cellPt(map, burning ? burning.cell : fc);
+    const [d1, d2, d3] = drones.filter((d) => d.map === map);
+    // cf1: scan the fire, find the person, escort them out, back to the dock
+    if (d1) {
+      const s = start(d1, t, 0.3);
+      s.fly('SCANNING', firePt, 1.2, LED.scan).orbit('SCANNING', firePt, 0.9, 4, LED.scan);
+      if (person.status === 'TRAPPED') {
+        s.fly('SCANNING', [person.x, person.y], 0.8, LED.scan);
+        const foundAt = t + s.t;
+        s.hold('ESCORTING_PERSON', 2, LED.escort);
+        const exit = nearestExit(map, [person.x, person.y]);
+        const escortT0 = t + s.t;
+        const path: Vec3[] = [s.pos, ...planPath(map, [person.x, person.y], exit).map(([x, y]) => [x, y, FLY_Z] as Vec3)];
+        s.fly('ESCORTING_PERSON', exit, ESCORT_SPEED, LED.escort);
+        escort = { t0: t, foundAt, escortT0, escortT1: t + s.t, path, exit };
+        s.hold('ESCORTING_PERSON', 2.5, LED.escort);
+      }
+      goHome(s, d1);
+    }
+    // cf2: lead the firefighters from the exit closest to the fire
+    if (d2) {
+      const s = start(d2, t, 1.2);
+      const fireExit = nearestExit(map, firePt);
+      s.fly('GUIDING_FIREFIGHTERS', fireExit, 1.2, LED.guide).hold('GUIDING_FIREFIGHTERS', 3, LED.guide);
+      const g0 = t + s.t;
+      const path = planPath(map, fireExit, firePt);
+      s.fly('GUIDING_FIREFIGHTERS', firePt, 0.8, LED.guide);
+      guide = { t0: g0, t1: t + s.t, path };
+      s.hold('GUIDING_FIREFIGHTERS', 4, LED.guide);
+      goHome(s, d2);
+    }
+    // cf3: look in through the glass facade
+    if (d3) {
+      const s = start(d3, t, 2);
+      const win = windowSpot(map, [d3.dock[0], d3.dock[1]]) ?? atriumPt;
+      if (win) s.fly('WINDOW_INSPECTION', win, 1.2, LED.window).hold('WINDOW_INSPECTION', 7, LED.window);
+      goHome(s, d3);
+    }
+    // the other floors: search the floor for people, then dock again
+    for (const fl of floors) {
+      if (fl === map) continue;
+      drones.filter((d) => d.map === fl).forEach((d, k) => {
+        const s = start(d, t, 0.5 + k * 1.2);
+        const tour = tourOf(d);
+        if (tour) s.loop('SCANNING', tour, SEARCH_TOUR_S, SPEED, LED.scan);
+        goHome(s, d);
+      });
+    }
+    h.onAlert({ level: 'critical', text: 'Brandalarm: alle drones vertrekken' });
+    alarmAt = -1;
+  };
+
+  const droneAt = (d: MockDrone, t: number): Drone => {
+    const base = { id: d.id, battery: d.battery, sensors: { tempC: 21, coPpm: 0 }, ...(d.floor !== liveFloor ? { floor: d.floor } : {}) };
+    const l = lost.get(d.id);
     if (l) return { ...base, mode: 'LOST', x: l.p[0], y: l.p[1], z: l.p[2], yaw: l.yaw, led: LED.off, linkOk: false };
-    const ev = sc.scripts[i].evaluate(t);
     if (landAll) {
-      const from = landAll.from.get(id);
+      const from = landAll.from.get(d.id);
       if (from) {
         const z = Math.max(0, from.p[2] - (t - landAll.t) * 0.35);
         return { ...base, mode: z > 0 ? 'LANDING' : 'LANDED', x: from.p[0], y: from.p[1], z, yaw: from.yaw, led: LED.off, linkOk: true };
       }
-      if (landAll.docked.has(id)) {
-        // was docked when land_all came in: stays docked
-        const d = map.docks[i];
-        return { ...base, mode: 'DOCKED', x: d.x, y: d.y, z: d.z, yaw: 0, led: LED.off, linkOk: true };
-      }
     }
-    return { ...base, mode: ev.mode, x: ev.p[0], y: ev.p[1], z: ev.p[2], yaw: ev.yaw, led: ev.led, linkOk: true };
+    if (d.flight && flying(d, t)) {
+      const ev = d.flight.s.evaluate(t - d.flight.t0);
+      return { ...base, mode: ev.mode, x: ev.p[0], y: ev.p[1], z: ev.p[2], yaw: ev.yaw, led: ev.led, linkOk: true };
+    }
+    return { ...base, mode: 'DOCKED', x: d.dock[0], y: d.dock[1], z: d.dock[2], yaw: 0, led: LED.off, linkOk: true };
   };
 
   const personAt = (t: number): Person => {
-    const ps = sc.person;
-    const discovered = t > ps.foundAt;
-    if (t < ps.escortT0) return { id: 'p1', x: ps.start[0], y: ps.start[1], status: 'TRAPPED', discovered, priority: 1 };
-    if (t < ps.escortT1 + 1.5) {
+    const e = escort;
+    if (!e) return person;
+    const discovered = person.discovered || t > e.foundAt;
+    if (t < e.escortT0) return { ...person, discovered };
+    if (t < e.escortT1 + 1.5) {
       // walks about a meter behind the drone
-      const { p } = samplePath(ps.path, (t - ps.escortT0) * ESCORT_SPEED - 1.0, false);
-      return { id: 'p1', x: p[0], y: p[1], status: 'ESCORTED', discovered, priority: 1 };
+      const { p } = samplePath(e.path, (t - e.escortT0) * ESCORT_SPEED - 1.0, false);
+      return { ...person, x: p[0], y: p[1], status: 'ESCORTED', discovered };
     }
-    return { id: 'p1', x: ps.exit[0], y: ps.exit[1], status: 'SAFE', discovered, priority: 1 };
+    return { ...person, x: e.exit[0], y: e.exit[1], status: 'SAFE', discovered };
+  };
+
+  const scan = (d: Drone, m: SimMap, set: Set<number>) => {
+    const r = Math.ceil(SCAN_RANGE / m.cellSize);
+    const cx = Math.floor(d.x / m.cellSize), cy = Math.floor(d.y / m.cellSize);
+    for (let y = cy - r; y <= cy + r; y++)
+      for (let x = cx - r; x <= cx + r; x++) {
+        if (x < 0 || y < 0 || x >= m.width || y >= m.height || (x - cx) ** 2 + (y - cy) ** 2 > r * r) continue;
+        const i = y * m.width + x;
+        if (!set.has(i) && lineOfSight(m, cx, cy, x, y)) set.add(i);
+      }
   };
 
   const step = () => {
-    let t = (performance.now() - t0) / 1000;
-    if (t > sc.end && !landAll) {
-      restart();
-      h.onAlert({ level: 'info', text: 'Mock scenario herstart' });
-      t = 0;
-    }
+    const t = now();
     tick++;
-    const drones = ids.map((_, i) => droneAt(i, t));
+    const list = drones.map((d) => droneAt(d, t));
+    const anyFlying = drones.some((d) => flying(d, t) && !lost.has(d.id));
 
-    // mark cells near flying drones as known
-    const r = Math.ceil(1.5 / map.cellSize);
-    for (const d of drones) {
-      if (d.mode === 'DOCKED' || d.mode === 'LANDED' || d.mode === 'LOST') continue;
-      const cx = Math.floor(d.x / map.cellSize), cy = Math.floor(d.y / map.cellSize);
-      for (let y = cy - r; y <= cy + r; y++)
-        for (let x = cx - r; x <= cx + r; x++)
-          if (x >= 0 && y >= 0 && x < map.width && y < map.height) known.add(y * map.width + x);
+    // drones scan what they fly past while mapping (and keep learning during an alarm)
+    // fast-forwarded drones cover meters between two updates, so scan along the flight since the last one too
+    list.forEach((d, i) => {
+      if (d.mode === 'DOCKED' || d.mode === 'LANDED' || d.mode === 'LOST') return;
+      const md = drones[i], m = flightMapOf(md.map), set = known.get(md.map.floor ?? 0)!;
+      scan(d, m, set);
+      const f = md.flight;
+      if (!f || landAll || lost.has(md.id)) return;
+      const from = Math.max(lastT, f.t0) - f.t0, to = t - f.t0;
+      const n = Math.min(40, Math.ceil((to - from) / 0.02));
+      for (let k = 1; k < n; k++) {
+        const ev = f.s.evaluate(from + ((to - from) * k) / n);
+        if (ev.mode !== 'DOCKED') scan({ ...d, x: ev.p[0], y: ev.p[1] }, m, set);
+      }
+    });
+
+    // every drone back in its dock: the floors are scanned
+    if (phase === 'MAPPING' && !anyFlying && drones.every((d) => d.flight)) {
+      phase = 'MAPPING_COMPLETE';
+      // only rooms walled in for good (no way in within 15 m) are left: added from the plan
+      for (const m of floors) for (const i of closedCells(flightMapOf(m))) known.get(m.floor ?? 0)!.add(i);
+      h.onAlert({ level: 'info', text: 'Scan compleet: kaart wacht op goedkeuring' });
     }
 
-    // the scripted fire, smoke drifting into the atrium and a gas leak; the grid sim does the rest
+    // fire, smoke drifting into the atrium and a gas leak, after the first ignite
     const dt = Math.min(0.5, Math.max(0, t - lastT));
-    if (lastT <= FIRE_AT_S && t > FIRE_AT_S) hz.ignite(sc.fireCell, 0.5);
-    if (lastT <= SMOKE_IN_ATRIUM_S && t > SMOKE_IN_ATRIUM_S && sc.smokeCell) hz.smokeSources.push({ cell: sc.smokeCell, rate: 0.6 });
-    if (lastT <= GAS_AT_S && t > GAS_AT_S && sc.gasCell) hz.gasSources.push({ cell: sc.gasCell, rate: 0.5 });
+    if (firstFire >= 0) {
+      const a = lastT - firstFire, b = t - firstFire;
+      if (a <= SMOKE_AFTER_S && b > SMOKE_AFTER_S && atriumPt) hz.smokeSources.push({ cell: toCell(map, atriumPt), rate: 0.6 });
+      if (a <= GAS_AFTER_S && b > GAS_AFTER_S && gasPt) hz.gasSources.push({ cell: toCell(map, gasPt), rate: 0.5 });
+    }
     lastT = t;
     hz.advance(dt);
-    hz.detect(drones);
+    hz.detect(list.filter((d) => d.floor === undefined));
     const hazards: Hazard[] = hz.hazards();
-    if (t > FIRE_AT_S) {
-      once('fire', { level: 'critical', text: `Brand gedetecteerd in ${sc.fireRoomName}` });
+    // ceiling detectors: fire or thick smoke in their cell sets them off; the first one starts the alarm countdown
+    const hot = new Set<number>();
+    for (const x of hazards) if (x.type === 'fire' || (x.type === 'smoke' && x.intensity >= DETECT_SMOKE)) hot.add(x.cell[1] * map.width + x.cell[0]);
+    for (const det of detectors) {
+      if (tripped.has(det.id) || !hot.has(det.cell[1] * map.width + det.cell[0])) continue;
+      tripped.add(det.id);
+      if (phase !== 'ALARM' && !landAll && alarmAt < 0) {
+        alarmAt = t + ALARM_DELAY_S;
+        h.onAlert({ level: 'warning', text: `Melder gaat af in ${det.roomName}: alarm over ${ALARM_DELAY_S} s` });
+      }
     }
-    const person = personAt(t);
-    if (person.discovered) once('person', { level: 'critical', text: `Persoon gevonden in ${sc.fireRoomName}`, targetId: 'p1' });
+    if (alarmAt >= 0 && t >= alarmAt) {
+      alarmAt = -1;
+      if (phase !== 'ALARM' && !landAll) startAlarm(t);
+    }
+    if (hazards.some((x) => x.type === 'fire' && x.discovered)) once('fire', { level: 'critical', text: `Brand gedetecteerd in ${fireRoom?.name ?? 'het gebouw'}` });
+
+    person = personAt(t);
+    if (person.discovered) once('person', { level: 'critical', text: `Persoon gevonden in ${fireRoom?.name ?? 'het gebouw'}`, targetId: 'p1' });
     if (person.status === 'SAFE') once('safe', { level: 'info', text: 'Persoon veilig buiten', targetId: 'p1' });
-    if (!landAll && t > sc.lowBatteryAt && !lost.has('cf2')) once('battery', { level: 'warning', text: 'cf2: batterij laag, landt op de vloer', targetId: 'cf2' });
 
     const routes: Route[] = [];
-    if (person.status === 'ESCORTED' && drones[0].mode === 'ESCORTING_PERSON') {
-      routes.push({ id: 'r1', kind: 'escort', droneId: 'cf1', points: [[person.x, person.y], ...sc.person.path.slice(1).map((p) => [p[0], p[1]] as P2)] });
+    if (escort && person.status === 'ESCORTED' && list[0]?.mode === 'ESCORTING_PERSON') {
+      // from the person to the exit, only the part still ahead
+      const ahead = pathAhead(escort.path, (t - escort.escortT0) * ESCORT_SPEED - 1.0);
+      routes.push({ id: 'r1', kind: 'escort', droneId: 'cf1', points: [[person.x, person.y], ...ahead.slice(1)] });
     }
-    if (sc.guide && t > sc.guide.t0 - 3 && t < sc.guide.t1 + 3 && drones[1].mode === 'GUIDING_FIREFIGHTERS') {
-      routes.push({ id: 'r2', kind: 'firefighter', droneId: 'cf2', points: sc.guide.path });
+    if (guide && t > guide.t0 - 3 && t < guide.t1 + 3 && list[1]?.mode === 'GUIDING_FIREFIGHTERS') {
+      routes.push({ id: 'r2', kind: 'firefighter', droneId: 'cf2', points: guide.path });
     }
 
-    const phase: Phase = landAll ? 'LANDING_ALL' : t < 2 ? 'PRE_MAPPING' : t < FIRE_AT_S ? 'MAPPING' : 'ALARM';
+    // battery: drains in the air, charges on the dock
+    drones.forEach((d, i) => {
+      const m = list[i].mode;
+      d.battery = Math.min(1, Math.max(0.05, d.battery + (m === 'DOCKED' ? 0.004 : m === 'LANDED' || m === 'LOST' ? 0 : -0.003) * (TICK_MS / 1000)));
+    });
+
+    let knownWalk = 0;
+    for (const m of floors) for (const i of known.get(m.floor ?? 0)!) if (standable(m.cells[i])) knownWalk++;
+    const knownByFloor: Record<string, number[]> = {};
+    for (const m of floors) if (m !== map) knownByFloor[String(m.floor ?? 0)] = [...known.get(m.floor ?? 0)!];
 
     h.onState({
       tick,
-      phase,
-      coverage: Math.min(1, known.size / floorCells),
-      knownCells: [...known],
-      drones,
+      phase: landAll ? 'LANDING_ALL' : phase,
+      coverage: Math.min(1, knownWalk / totalCells),
+      knownCells: [...known.get(liveFloor)!],
+      knownByFloor,
+      detectorsTripped: [...tripped],
+      drones: list,
       hazards,
       persons: [person],
       routes,
@@ -424,31 +807,49 @@ export function startMock(h: Handlers): { stop: () => void; send: (cmd: Command)
   step();
 
   const send = (cmd: Command) => {
-    const t = (performance.now() - t0) / 1000;
-    if (cmd.type === 'ignite' && cmd.cell) {
-      hz.ignite(cmd.cell, 0.8);
-    } else if (cmd.type === 'cut_link' && cmd.droneId) {
-      const i = ids.indexOf(cmd.droneId);
-      if (i >= 0 && !lost.has(cmd.droneId)) {
-        const d = droneAt(i, t);
-        lost.set(cmd.droneId, { p: [d.x, d.y, d.z], yaw: d.yaw });
-        h.onAlert({ level: 'critical', text: `${cmd.droneId}: verbinding verloren`, targetId: cmd.droneId });
-      }
-    } else if (cmd.type === 'land_all') {
-      if (!landAll) {
-        const from = new Map<string, { p: Vec3; yaw: number }>();
-        const docked = new Set<string>();
-        ids.forEach((id, i) => {
-          const d = droneAt(i, t);
-          if (d.mode === 'DOCKED') docked.add(id);
-          else if (d.mode !== 'LANDED' && d.mode !== 'LOST') from.set(id, { p: [d.x, d.y, d.z], yaw: d.yaw });
-        });
-        landAll = { t, from, docked };
-      }
-    } else if (cmd.type === 'reset') {
-      restart();
+    const t = now();
+    switch (cmd.type) {
+      case 'start_mapping':
+        if (phase === 'PRE_MAPPING' && !landAll) startMapping(t);
+        break;
+      case 'approve_map':
+        if (phase === 'MAPPING_COMPLETE') { phase = 'READY_FOR_EMERGENCY'; h.onAlert({ level: 'info', text: 'Kaart goedgekeurd: paraat' }); }
+        break;
+      case 'ignite':
+        if (cmd.cell) {
+          hz.ignite(cmd.cell, 0.8);
+          if (firstFire < 0) firstFire = t;
+        }
+        break;
+      case 'trigger_alarm':
+        if (phase !== 'ALARM' && !landAll) startAlarm(t);
+        break;
+      case 'cut_link':
+        if (cmd.droneId && !lost.has(cmd.droneId)) {
+          const d = drones.find((x) => x.id === cmd.droneId);
+          if (d) {
+            const s = droneAt(d, t);
+            lost.set(d.id, { p: [s.x, s.y, s.z], yaw: s.yaw });
+            h.onAlert({ level: 'critical', text: `${d.id}: verbinding verloren`, targetId: d.id });
+          }
+        }
+        break;
+      case 'land_all':
+        if (!landAll) {
+          const from = new Map<string, { p: Vec3; yaw: number }>();
+          for (const d of drones) {
+            const s = droneAt(d, t);
+            if (s.mode !== 'DOCKED' && s.mode !== 'LANDED' && s.mode !== 'LOST') from.set(d.id, { p: [s.x, s.y, s.z], yaw: s.yaw });
+          }
+          landAll = { t, from };
+          h.onAlert({ level: 'warning', text: 'Alle drones landen' });
+        }
+        break;
+      case 'reset':
+        restart();
+        h.onAlert({ level: 'info', text: 'Mock reset: alle drones in hun dock' });
+        break;
     }
-    if (cmd.type !== 'ignite') h.onAlert({ level: 'info', text: `Mock command: ${cmd.type}` });
   };
 
   return { stop: () => clearInterval(timer), send };
