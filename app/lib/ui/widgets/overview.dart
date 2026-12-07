@@ -25,8 +25,10 @@ class OverviewPanel extends StatelessWidget {
     final linked = drones.where((d) => d.linkOk).length;
     final avgBattery = n == 0 ? 0.0 : drones.map((d) => d.battery).reduce((a, b) => a + b) / n;
     final minBattery = n == 0 ? 0.0 : drones.map((d) => d.battery).reduce(min);
-    final maxTemp = n == 0 ? 0.0 : drones.map((d) => d.sensors.tempC).reduce(max);
-    final maxCo = n == 0 ? 0.0 : drones.map((d) => d.sensors.coPpm).reduce(max);
+    final temps = [for (final d in drones) if (d.sensors.tempC != null) d.sensors.tempC!];
+    final maxTemp = temps.isEmpty ? 0.0 : temps.reduce(max);
+    final cos = [for (final d in drones) if (d.sensors.coPpm != null) d.sensors.coPpm!];
+    final maxCo = cos.isEmpty ? 0.0 : cos.reduce(max);
     final cov = s?.coverage ?? 0;
     final fires = s?.hazards.where((h) => h.discovered && h.type == 'fire').length ?? 0;
     int persons(String status) => s?.persons.where((p) => p.discovered && p.status == status).length ?? 0;

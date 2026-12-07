@@ -22,7 +22,9 @@ class DroneCard extends StatelessWidget {
   static const tempLimits = (40.0, 60.0); // °C
   static const coLimits = (35.0, 100.0); // ppm
 
-  static Color levelColor(double v, (double, double) limits) => v >= limits.$2
+  static Color levelColor(double? v, (double, double) limits) => v == null
+      ? AppColors.inkTertiary
+      : v >= limits.$2
       ? AppColors.critical
       : v >= limits.$1
           ? AppColors.warning
@@ -92,12 +94,12 @@ class DroneCard extends StatelessWidget {
                     : const _Reading(Icons.wifi_off, 'Geen verbinding', AppColors.critical),
                 _Reading(
                   temp == AppColors.inkSecondary ? Icons.thermostat : Icons.warning_amber_rounded,
-                  '${d.sensors.tempC.round()} °C',
+                  d.sensors.tempC == null ? '— °C' : '${d.sensors.tempC!.round()} °C',
                   temp,
                 ),
                 _Reading(
                   co == AppColors.inkSecondary ? Icons.cloud_outlined : Icons.warning_amber_rounded,
-                  '${d.sensors.coPpm.round()} ppm CO',
+                  d.sensors.coPpm == null ? '— ppm CO' : '${d.sensors.coPpm!.round()} ppm CO',
                   co,
                 ),
               ],

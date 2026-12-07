@@ -100,9 +100,11 @@ class MapData {
       );
 }
 
+/// Sensor readings. A value is `null` when the sensor is broken: show "—",
+/// never a made-up number.
 class Sensors {
-  final double tempC;
-  final double coPpm;
+  final double? tempC;
+  final double? coPpm;
 
   const Sensors({this.tempC = 0, this.coPpm = 0});
 
@@ -110,7 +112,10 @@ class Sensors {
 
   factory Sensors.fromJson(Map<String, dynamic>? j) => j == null
       ? const Sensors()
-      : Sensors(tempC: _d(j['tempC']), coPpm: _d(j['coPpm']));
+      : Sensors(
+          tempC: j.containsKey('tempC') && j['tempC'] == null ? null : _d(j['tempC']),
+          coPpm: j.containsKey('coPpm') && j['coPpm'] == null ? null : _d(j['coPpm']),
+        );
 }
 
 class Drone {
@@ -123,6 +128,13 @@ class Drone {
   final bool linkOk;
   final Sensors sensors;
 
+  /// Broken parts, e.g. `motor_m2`, `ranger_front`, `flow`, `temp_sensor`,
+  /// `battery` (contract #38). Empty when the backend does not send it.
+  final List<String> faults;
+
+  /// Milliseconds since the last telemetry from this drone (contract #38).
+  final int? lastSeenMs;
+
   const Drone({
     required this.id,
     required this.mode,
@@ -134,6 +146,8 @@ class Drone {
     this.led = '#000000',
     this.linkOk = true,
     this.sensors = const Sensors(),
+    this.faults = const [],
+    this.lastSeenMs,
   });
 
   Map<String, dynamic> toJson() => {
@@ -147,6 +161,8 @@ class Drone {
         'led': led,
         'linkOk': linkOk,
         'sensors': sensors.toJson(),
+        'faults': faults,
+        if (lastSeenMs != null) 'lastSeenMs': lastSeenMs,
       };
 
   factory Drone.fromJson(Map<String, dynamic> j) => Drone(
@@ -161,6 +177,8 @@ class Drone {
         linkOk: j['linkOk'] as bool? ?? true,
         sensors: Sensors.fromJson(
             j['sensors'] == null ? null : Map<String, dynamic>.from(j['sensors'] as Map)),
+        faults: ((j['faults'] as List?) ?? const []).map((e) => '$e').toList(),
+        lastSeenMs: j['lastSeenMs'] is num ? (j['lastSeenMs'] as num).toInt() : null,
       );
 }
 
@@ -191,7 +209,7 @@ class Hazard {
 class Person {
   final String id;
   final double x, y;
-  final String status; // TRAPPED | ESCORTED | SAFE
+  final String status; // TRAPPED | ESCORTED | SAFE | UNRESPONSIVE
   final bool discovered;
   final int priority;
 
@@ -308,12 +326,17 @@ class Alert {
   final String text;
   final String? targetId;
 
-  const Alert({required this.level, required this.text, this.targetId});
+  /// Machine-readable kind (contract #38): `DRONE_FAULT`, `DRONE_LOST`,
+  /// `NO_SAFE_EXIT`, `COMMAND_REJECTED`. Null from older backends.
+  final String? code;
+
+  const Alert({required this.level, required this.text, this.targetId, this.code});
 
   factory Alert.fromJson(Map<String, dynamic> j) => Alert(
         level: j['level'] as String? ?? 'info',
         text: j['text'] as String? ?? '',
         targetId: j['targetId'] as String?,
+        code: j['code'] as String?,
       );
 }
 
@@ -339,15 +362,17 @@ class ScanBatch {
 
 /// Client → server command.
 class Command {
-  final String type; // start_mapping | approve_map | trigger_alarm | ignite | land_all | cut_link | reset
+  final String type; // start_mapping | approve_map | trigger_alarm | ignite | land_all | cut_link | inject_fault | reset
   final List<int>? cell; // only for ignite
-  final String? droneId; // only for cut_link
+  final String? droneId; // only for cut_link and inject_fault
+  final String? fault; // only for inject_fault: motor | ranger | flow | temp_sensor | battery_drain | battery_empty
 
-  const Command(this.type, {this.cell, this.droneId});
+  const Command(this.type, {this.cell, this.droneId, this.fault});
 
   Map<String, dynamic> toJson() => {
         'type': type,
         if (cell != null) 'cell': cell,
         if (droneId != null) 'droneId': droneId,
+        if (fault != null) 'fault': fault,
       };
 }
