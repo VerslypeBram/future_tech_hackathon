@@ -3,16 +3,18 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../models/models.dart';
 import '../../state/persons.dart';
 import '../../state/selection.dart';
 import '../theme/theme.dart';
 
 /// (label, color, icon) of a person status: never color alone (§1.5).
-(String, Color, IconData) personStatusStyle(String status) => switch (status) {
-      'TRAPPED' => ('Vast', AppColors.critical, Icons.person_pin_circle_outlined),
-      'ESCORTED' => ('Begeleid', AppColors.primary, Icons.directions_walk),
-      'SAFE' => ('Veilig', AppColors.success, Icons.check_circle_outline),
-      _ => (status, AppColors.inkTertiary, Icons.help_outline),
+(String, Color, IconData) personStatusStyle(PersonStatus status) => switch (status) {
+      PersonStatus.trapped => ('Vast', AppColors.critical, Icons.person_pin_circle_outlined),
+      PersonStatus.unresponsive => ('Reageert niet', AppColors.criticalPressed, Icons.person_off_outlined),
+      PersonStatus.escorted => ('Begeleid', AppColors.primary, Icons.directions_walk),
+      PersonStatus.safe => ('Veilig', AppColors.success, Icons.check_circle_outline),
+      PersonStatus.unknown => ('Onbekend', AppColors.inkTertiary, Icons.help_outline),
     };
 
 /// "2:05" / "1:02:03".
@@ -92,7 +94,7 @@ class PersonRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = entry.person;
     final (label, color, icon) = personStatusStyle(p.status);
-    final trapped = p.status == 'TRAPPED';
+    final trapped = p.status.needsRescue;
     final t = entry.timing;
     final time = t == null ? null : formatElapsed(t.trappedFor(now));
     final sub = [

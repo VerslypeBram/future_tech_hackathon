@@ -25,6 +25,10 @@ CEILING_HEIGHT = 2.6    # m
 FLOW_MAX = 4.0          # m, Flow deck v2 range
 FLOW_NOISE = 0.005      # m, standard deviation of the height noise
 
+SMOKE_RANGER_NOISE = 0.15   # m, standard deviation of the ranger noise in dense smoke (intensity 1)
+SMOKE_FLOW_NOISE = 0.03     # m, same for the Flow deck height
+SMOKE_FLOW_DROPOUT = 0.3    # chance per sample that the Flow deck reads nothing in dense smoke (intensity 1)
+
 FLOOR, WALL, DOOR, WINDOW, EXIT, OUTSIDE = 0, 1, 2, 3, 4, 5
 BLOCKING = frozenset({WALL, WINDOW, OUTSIDE})
 
@@ -128,17 +132,22 @@ class MultiRanger:
     # sensor direction relative to the nose, counter-clockwise (left = +90 deg)
     DIRECTIONS = {"front": 0.0, "left": 90.0, "back": 180.0, "right": -90.0}
 
-    def __init__(self, max_dist=RANGER_MAX, ceiling=CEILING_HEIGHT):
+    def __init__(self, max_dist=RANGER_MAX, ceiling=CEILING_HEIGHT, seed=None):
         self.max_dist = max_dist
         self.ceiling = ceiling
+        self._rng = random.Random(seed)
 
-    def read(self, pose, grid):
-        """pose = (x, y, z, yaw_deg). Returns distances in m, max_dist when nothing is in range."""
+    def read(self, pose, grid, smoke=0.0):
+        """pose = (x, y, z, yaw_deg). Returns distances in m, max_dist when nothing is in range.
+        smoke (0..1) is the smoke intensity around the drone: it adds noise to every reading."""
         x, y, z, yaw = pose
-        out = {name: round(grid.raycast(x, y, math.radians(yaw + offset), self.max_dist), 3)
+        out = {name: grid.raycast(x, y, math.radians(yaw + offset), self.max_dist)
                for name, offset in self.DIRECTIONS.items()}
-        out["up"] = round(min(self.max_dist, max(0.0, self.ceiling - z)), 3)
-        return out
+        out["up"] = min(self.max_dist, max(0.0, self.ceiling - z))
+        if smoke > 0.0:
+            sigma = SMOKE_RANGER_NOISE * smoke
+            out = {k: min(self.max_dist, max(0.0, v + self._rng.gauss(0.0, sigma))) for k, v in out.items()}
+        return {k: round(v, 3) for k, v in out.items()}
 
 
 class FlowDeck:
@@ -149,11 +158,15 @@ class FlowDeck:
         self.max_dist = max_dist
         self._rng = random.Random(seed)
 
-    def read(self, pose, floor_z=0.0):
-        """pose = (x, y, z, ...). floor_z = height of the surface below (a dock console, ...)."""
+    def read(self, pose, floor_z=0.0, smoke=0.0):
+        """pose = (x, y, z, ...). floor_z = height of the surface below (a dock console, ...).
+        smoke (0..1): more noise, and a chance that the deck reads nothing (returns None)."""
         h = pose[2] - floor_z
-        if self.noise:
-            h += self._rng.gauss(0.0, self.noise)
+        sigma = self.noise + SMOKE_FLOW_NOISE * smoke
+        if sigma:
+            h += self._rng.gauss(0.0, sigma)
+        if smoke > 0.0 and self._rng.random() < SMOKE_FLOW_DROPOUT * smoke:
+            return None
         return round(min(self.max_dist, max(0.0, h)), 3)
 
 

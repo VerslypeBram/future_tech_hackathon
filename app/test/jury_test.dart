@@ -5,7 +5,7 @@ import 'package:drone_app/state/jury.dart';
 import 'package:drone_app/state/providers.dart';
 import 'package:drone_app/ui/floorplan_painter.dart';
 import 'package:drone_app/ui/floorplan_view.dart';
-import 'package:drone_app/ui/home_screen.dart';
+import 'package:drone_app/ui/home/home_screen.dart';
 import 'package:drone_app/ui/widgets/ds_widgets.dart';
 import 'package:drone_app/ui/widgets/jury_controls.dart';
 import 'package:flutter/material.dart';
@@ -117,7 +117,7 @@ void main() {
   });
 
   testWidgets('Land all: hold 1 s while a drone flies sends land_all', (t) async {
-    final src = await pumpHome(t, setup: (s) => s.world.command(const Command('start_mapping')));
+    final src = await pumpHome(t, setup: (s) => s.world.command(const Command.startMapping()));
     await t.pump(const Duration(seconds: 1));
     expect(find.byType(LandAllButton), findsOneWidget);
     expect(find.text('Alarm starten'), findsNothing);
@@ -125,10 +125,10 @@ void main() {
     // A short tap is not enough.
     await t.tap(find.byType(LandAllButton));
     await t.pump(const Duration(milliseconds: 300));
-    expect(src.sent.where((c) => c.type == 'land_all'), isEmpty);
+    expect(src.sent.where((c) => c.type == CommandType.landAll), isEmpty);
 
     await hold(t, find.byType(HoldButton));
-    expect(src.sent.where((c) => c.type == 'land_all'), hasLength(1));
+    expect(src.sent.where((c) => c.type == CommandType.landAll), hasLength(1));
     await t.pump(const Duration(seconds: 1));
     await t.pumpWidget(const SizedBox());
   });
@@ -136,7 +136,7 @@ void main() {
   testWidgets('Land all stays in the emergency bar, Drones opens the cards', (t) async {
     final src = await pumpHome(t, setup: (s) {
       s.world.skipToReady();
-      s.world.command(const Command('trigger_alarm'));
+      s.world.command(const Command.triggerAlarm());
     });
     await t.pump(const Duration(seconds: 2));
     expect(find.byType(LandAllButton), findsOneWidget);
@@ -144,7 +144,7 @@ void main() {
     await t.pump(const Duration(milliseconds: 300));
     expect(find.byType(CutLinkMenu), findsAtLeastNWidgets(2));
     await hold(t, find.byType(HoldButton));
-    expect(src.sent.map((c) => c.type), contains('land_all'));
+    expect(src.sent.map((c) => c.type), contains(CommandType.landAll));
     await t.pump(const Duration(seconds: 1));
     await t.pumpWidget(const SizedBox());
   });
@@ -152,36 +152,36 @@ void main() {
   /// Picks the menu item of the first drone card (the popup route itself is
   /// covered by the isolated menu test below).
   Future<void> chooseCutLink(WidgetTester t) async {
-    final menu = t.widget<PopupMenuButton<String>>(find.descendant(of: find.byType(CutLinkMenu).first, matching: find.byType(PopupMenuButton<String>)));
+    final menu = t.widget<PopupMenuButton<Object>>(find.descendant(of: find.byType(CutLinkMenu).first, matching: find.byType(PopupMenuButton<Object>)));
     menu.onSelected!('cut_link');
     await t.pump(const Duration(milliseconds: 300));
   }
 
   testWidgets('Cut link: confirm dialog → cut_link with the drone id', (t) async {
-    final src = await pumpHome(t, setup: (s) => s.world.command(const Command('start_mapping')));
+    final src = await pumpHome(t, setup: (s) => s.world.command(const Command.startMapping()));
     await t.pump(const Duration(seconds: 1));
     await chooseCutLink(t);
     expect(find.text('Verbinding met Drone 1 verbreken?'), findsOneWidget);
 
     await t.tap(find.text('Annuleren'));
     await t.pump(const Duration(milliseconds: 300));
-    expect(src.sent.where((c) => c.type == 'cut_link'), isEmpty);
+    expect(src.sent.where((c) => c.type == CommandType.cutLink), isEmpty);
 
     await chooseCutLink(t);
     await t.tap(find.text('Verbreken'));
     await t.pump(const Duration(milliseconds: 300));
-    expect(src.sent.where((c) => c.type == 'cut_link').map((c) => c.droneId), ['cf1']);
+    expect(src.sent.where((c) => c.type == CommandType.cutLink).map((c) => c.droneId), ['cf1']);
     await t.pump(const Duration(seconds: 1));
     await t.pumpWidget(const SizedBox());
   });
 
   testWidgets('Cut link menu item: enabled for a flying drone, disabled when docked or lost', (t) async {
-    Drone d(String mode, {bool linkOk = true}) => Drone(id: 'cf1', mode: mode, x: 0, y: 0, z: 1, battery: 1, linkOk: linkOk, sensors: const Sensors(tempC: 20, coPpm: 0));
-    expect(CutLinkMenu.canCut(d('MAPPING')), isTrue);
-    expect(CutLinkMenu.canCut(d('DOCKED')), isFalse);
-    expect(CutLinkMenu.canCut(d('LANDED')), isFalse);
-    expect(CutLinkMenu.canCut(d('LOST', linkOk: false)), isFalse);
-    expect(CutLinkMenu.canCut(d('SCANNING', linkOk: false)), isFalse);
+    Drone d(DroneMode mode, {bool linkOk = true}) => Drone(id: 'cf1', mode: mode, x: 0, y: 0, z: 1, battery: 1, linkOk: linkOk, sensors: const Sensors(tempC: 20, coPpm: 0));
+    expect(CutLinkMenu.canCut(d(DroneMode.mapping)), isTrue);
+    expect(CutLinkMenu.canCut(d(DroneMode.docked)), isFalse);
+    expect(CutLinkMenu.canCut(d(DroneMode.landed)), isFalse);
+    expect(CutLinkMenu.canCut(d(DroneMode.lost, linkOk: false)), isFalse);
+    expect(CutLinkMenu.canCut(d(DroneMode.scanning, linkOk: false)), isFalse);
   });
 
   testWidgets('Cut link menu opens and its item can be tapped', (t) async {
@@ -191,7 +191,7 @@ void main() {
         home: const Scaffold(
           body: Align(
             alignment: Alignment.topRight,
-            child: CutLinkMenu(Drone(id: 'cf1', mode: 'MAPPING', x: 0, y: 0, z: 1, battery: 1, linkOk: true, sensors: Sensors(tempC: 20, coPpm: 0))),
+            child: CutLinkMenu(Drone(id: 'cf1', mode: DroneMode.mapping, x: 0, y: 0, z: 1, battery: 1, linkOk: true, sensors: Sensors(tempC: 20, coPpm: 0))),
           ),
         ),
       ),
@@ -221,8 +221,8 @@ void main() {
     await t.pump(const Duration(milliseconds: 300));
     await t.tap(find.text('Resetten'));
     await t.pump(const Duration(milliseconds: 300));
-    expect(src.sent.map((c) => c.type), ['reset']);
-    expect(find.text('Niet gekarteerd'), findsOneWidget);
+    expect(src.sent.map((c) => c.type), [CommandType.reset]);
+    expect(find.text('Niet gemapt'), findsOneWidget);
     await t.pump(const Duration(seconds: 1));
     await t.pumpWidget(const SizedBox());
   });

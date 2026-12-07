@@ -3,7 +3,7 @@ import 'package:drone_app/main.dart';
 import 'package:drone_app/models/models.dart';
 import 'package:drone_app/state/providers.dart';
 import 'package:drone_app/state/alert_log.dart';
-import 'package:drone_app/ui/home_screen.dart';
+import 'package:drone_app/ui/home/home_screen.dart';
 import 'package:drone_app/ui/labels.dart';
 import 'package:drone_app/ui/theme/theme.dart';
 import 'package:drone_app/ui/widgets/action_bar.dart';
@@ -14,10 +14,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-const phases = ['PRE_MAPPING', 'MAPPING', 'MAPPING_COMPLETE', 'READY_FOR_EMERGENCY', 'ALARM', 'LANDING_ALL'];
+final phases = Phase.values.where((p) => p != Phase.unknown).toList();
 const modes = [
-  'DOCKED', 'LAUNCHING', 'MAPPING', 'SCANNING', 'ESCORTING_PERSON', 'GUIDING_FIREFIGHTERS', //
-  'WINDOW_INSPECTION', 'RETURNING', 'LANDING', 'LANDED', 'LOST',
+  DroneMode.docked, DroneMode.launching, DroneMode.mapping, DroneMode.scanning, DroneMode.escortingPerson, //
+  DroneMode.guidingFirefighters, DroneMode.windowInspection, DroneMode.returning, DroneMode.landing,
+  DroneMode.landed, DroneMode.lost,
 ];
 
 Future<void> pumpBox(WidgetTester t, Widget child, {double width = 800}) async {
@@ -29,7 +30,7 @@ Future<void> pumpBox(WidgetTester t, Widget child, {double width = 800}) async {
 
 Drone drone({double battery = 0.9, bool linkOk = true, double tempC = 21, double coPpm = 0}) => Drone(
       id: 'cf2',
-      mode: 'ESCORTING_PERSON',
+      mode: DroneMode.escortingPerson,
       x: 0,
       y: 0,
       z: 1,
@@ -45,17 +46,19 @@ void main() {
       final m = modes.map((x) => droneModeStyle(x).label).toSet();
       expect(p.length, phases.length);
       expect(m.length, modes.length);
-      expect(phaseStyle('NEW_PHASE').label, 'NEW_PHASE');
-      expect(droneModeStyle('NEW_MODE').label, 'NEW_MODE');
+      // A value from a newer backend is shown as sent.
+      final s = StateData.fromJson({'phase': 'NEW_PHASE'});
+      expect(phaseStyle(s.phase, raw: s.unknownPhase).label, 'NEW_PHASE');
+      expect(droneStyle(Drone.fromJson({'id': 'cf1', 'mode': 'NEW_MODE'})).label, 'NEW_MODE');
     });
 
     test('phase banner colors from issue #18', () {
-      expect(phaseStyle('PRE_MAPPING').color, AppColors.inkTertiary);
-      expect(phaseStyle('MAPPING').color, AppColors.primary);
-      expect(phaseStyle('MAPPING_COMPLETE').color, AppColors.warning);
-      expect(phaseStyle('READY_FOR_EMERGENCY').color, AppColors.success);
-      expect(phaseStyle('ALARM').color, AppColors.critical);
-      expect(phaseStyle('MAPPING', coverage: 0.426).hint, '43 % gekarteerd');
+      expect(phaseStyle(Phase.preMapping).color, AppColors.inkTertiary);
+      expect(phaseStyle(Phase.mapping).color, AppColors.primary);
+      expect(phaseStyle(Phase.mappingComplete).color, AppColors.warning);
+      expect(phaseStyle(Phase.readyForEmergency).color, AppColors.success);
+      expect(phaseStyle(Phase.alarm).color, AppColors.critical);
+      expect(phaseStyle(Phase.mapping, coverage: 0.426).hint, '43 % gemapt');
     });
 
     test('drone names', () {
@@ -101,11 +104,11 @@ void main() {
 
     // Step button: (label, enabled) per phase.
     const steps = {
-      'PRE_MAPPING': ('Mappen starten', true),
-      'MAPPING': ('Karteren… 42 %', false),
-      'MAPPING_COMPLETE': ('Kaart goedkeuren', true),
-      'READY_FOR_EMERGENCY': ('Kaart goedgekeurd', false),
-      'ALARM': ('Wachten op data', false),
+      Phase.preMapping: ('Mappen starten', true),
+      Phase.mapping: ('Mapping… 42 %', false),
+      Phase.mappingComplete: ('Kaart goedkeuren', true),
+      Phase.readyForEmergency: ('Kaart goedgekeurd', false),
+      Phase.alarm: ('Wachten op data', false),
       null: ('Wachten op data', false),
     };
     for (final MapEntry(key: phase, value: (label, on)) in steps.entries) {
@@ -113,32 +116,32 @@ void main() {
         await pumpBox(t, StandbyActionBar(phase: phase, coverage: 0.42, onCommand: (_) {}), width: 1000);
         expect(enabled(t, label), on);
         final hold = t.widget<HoldButton>(find.byType(HoldButton));
-        expect(hold.onConfirmed != null, phase == 'READY_FOR_EMERGENCY');
+        expect(hold.onConfirmed != null, phase == Phase.readyForEmergency);
       });
     }
 
     testWidgets('start mapping sends start_mapping', (t) async {
-      final sent = <String>[];
-      await pumpBox(t, StandbyActionBar(phase: 'PRE_MAPPING', onCommand: (c) => sent.add(c.type)));
+      final sent = <CommandType>[];
+      await pumpBox(t, StandbyActionBar(phase: Phase.preMapping, onCommand: (c) => sent.add(c.type)));
       await t.tap(find.text('Mappen starten'));
-      expect(sent, ['start_mapping']);
+      expect(sent, [CommandType.startMapping]);
       await t.pump(StandbyActionBar.busyTimeout);
     });
 
     testWidgets('approve map sends approve_map, then waits for the phase', (t) async {
-      final sent = <String>[];
-      await pumpBox(t, StandbyActionBar(phase: 'MAPPING_COMPLETE', onCommand: (c) => sent.add(c.type)));
+      final sent = <CommandType>[];
+      await pumpBox(t, StandbyActionBar(phase: Phase.mappingComplete, onCommand: (c) => sent.add(c.type)));
       await t.tap(find.text('Kaart goedkeuren'));
       await t.pump();
-      expect(sent, ['approve_map']);
+      expect(sent, [CommandType.approveMap]);
       expect(enabled(t, 'Kaart goedkeuren'), isFalse, reason: 'busy until the phase changes');
       await t.pump(StandbyActionBar.busyTimeout);
       expect(enabled(t, 'Kaart goedkeuren'), isTrue, reason: 'busy times out');
     });
 
     testWidgets('alarm needs a 1 s hold; a tap does nothing', (t) async {
-      final sent = <String>[];
-      await pumpBox(t, StandbyActionBar(phase: 'READY_FOR_EMERGENCY', onCommand: (c) => sent.add(c.type)));
+      final sent = <CommandType>[];
+      await pumpBox(t, StandbyActionBar(phase: Phase.readyForEmergency, onCommand: (c) => sent.add(c.type)));
       await t.tap(find.byType(HoldButton));
       await t.pump(const Duration(seconds: 2));
       expect(sent, isEmpty);
@@ -156,7 +159,7 @@ void main() {
       await t.pump(const Duration(milliseconds: 1001));
       await g.up();
       await t.pump();
-      expect(sent, ['trigger_alarm']);
+      expect(sent, [CommandType.triggerAlarm]);
     });
 
     testWidgets('no overflow on a narrow screen at 130 % text', (t) async {
@@ -164,7 +167,7 @@ void main() {
         theme: DroneApp.theme,
         home: MediaQuery(
           data: const MediaQueryData(textScaler: TextScaler.linear(1.3)),
-          child: Scaffold(body: SizedBox(width: 360, child: StandbyActionBar(phase: 'PRE_MAPPING', onCommand: (_) {}))),
+          child: Scaffold(body: SizedBox(width: 360, child: StandbyActionBar(phase: Phase.preMapping, onCommand: (_) {}))),
         ),
       ));
       expect(t.takeException(), isNull);
@@ -183,12 +186,12 @@ void main() {
     ));
     await t.pump(const Duration(milliseconds: 300));
 
-    expect(find.text('Niet gekarteerd'), findsOneWidget);
+    expect(find.text('Niet gemapt'), findsOneWidget);
     expect(find.byType(DroneCard), findsNWidgets(3));
 
     await t.tap(find.text('Mappen starten'));
     await t.pump(const Duration(milliseconds: 300));
-    expect(find.text('Karteren'), findsOneWidget);
+    expect(find.text('Mapping'), findsOneWidget);
     expect(find.text('LOG'), findsOneWidget);
     expect(find.text('1'), findsOneWidget, reason: '"Mapping gestart" is unread: count badge next to Log');
 
@@ -243,7 +246,7 @@ void main() {
     await t.pump(const Duration(milliseconds: 400));
     expect(find.byType(StandbyActionBar), findsNothing);
     expect(find.byType(DroneCard), findsNothing);
-    expect(find.text('Niet gekarteerd'), findsOneWidget, reason: 'phase chip on the map');
+    expect(find.text('Niet gemapt'), findsOneWidget, reason: 'phase chip on the map');
     expect(t.takeException(), isNull);
 
     await t.tap(find.byTooltip('Volledig scherm sluiten'));
@@ -258,7 +261,7 @@ void main() {
     final c = ProviderContainer(overrides: [alertStreamProvider.overrideWith((ref) => const Stream.empty())]);
     addTearDown(c.dispose);
     final n = c.read(alertLogProvider.notifier);
-    for (final (level, text) in const [('critical', 'c1'), ('info', 'i1'), ('critical', 'c2'), ('critical', 'c3'), ('critical', 'c4')]) {
+    for (final (level, text) in const [(AlertLevel.critical, 'c1'), (AlertLevel.info, 'i1'), (AlertLevel.critical, 'c2'), (AlertLevel.critical, 'c3'), (AlertLevel.critical, 'c4')]) {
       n.push(Alert(level: level, text: text));
     }
     final log = c.read(alertLogProvider);
@@ -294,7 +297,7 @@ void main() {
 
     src.skipToReady();
     await t.pump();
-    await src.send(const Command('trigger_alarm'));
+    await src.send(const Command.triggerAlarm());
     await t.pump();
     await t.pump(const Duration(milliseconds: 400));
     expect(find.text('Gem. batterij'), findsNothing, reason: 'back on the map');
@@ -307,4 +310,26 @@ void main() {
 
     await t.pumpWidget(const SizedBox()); // stop the mock timer
   });
+
+  for (final size in const [Size(400, 800), Size(1280, 800)]) {
+    testWidgets('toasts sit above the bottom bars, never over Alarm starten (${size.width.toInt()} px)', (t) async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      t.view.physicalSize = size;
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      await t.pumpWidget(ProviderScope(
+        overrides: [sharedPreferencesProvider.overrideWithValue(prefs)],
+        child: MaterialApp(theme: DroneApp.theme, home: const HomeScreen(threeD: Placeholder())),
+      ));
+      await t.pump(const Duration(milliseconds: 300));
+      final c = ProviderScope.containerOf(t.element(find.byType(HomeScreen)));
+      c.read(alertLogProvider.notifier).push(const Alert(level: AlertLevel.warning, text: 'Toast boven de balk'));
+      await t.pump();
+
+      final toast = t.getRect(find.text('Toast boven de balk'));
+      expect(toast.bottom, lessThanOrEqualTo(t.getRect(find.byType(StandbyActionBar)).top));
+      await t.pumpWidget(const SizedBox()); // stop the mock and toast timers
+    });
+  }
 }

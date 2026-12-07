@@ -13,6 +13,11 @@ Failsafe test: stop the heartbeats while the drones fly; they must land by thems
 
 cut_link test: stop the heartbeats of one drone only; only that drone lands, the rest finish the flight.
     python -m drones.tools.mock_backend --cut-drone cf2
+
+Fault test (#39): switch on a hardware fault in flight; the bridge must report it in telemetry.faults,
+and motor, flow and battery_empty must bring the drone down.
+    python -m drones.tools.mock_backend --inject cf1:flow@6
+    python -m drones.tools.mock_backend --inject cf1:motor@8 --inject cf2:ranger@4
 """
 
 import argparse
@@ -24,9 +29,11 @@ import websockets
 
 HEARTBEAT_HZ = 4
 TELEMETRY_KEYS = {"type", "id", "x", "y", "z", "vx", "vy", "vz", "yaw", "battery",
-                  "ranger", "flowZ", "hlState", "led"}
+                  "ranger", "flowZ", "hlState", "led", "faults"}
 HL_STATES = {"IDLE", "TAKING_OFF", "FLYING", "LANDING", "LANDED"}
 HEIGHT = 1.5
+GOES_DOWN = {"motor", "flow", "battery_empty"}   # faults after which the drone must be on the ground
+INJECT = {}   # drone id -> [(time in s, fault)], from --inject
 
 
 def drone_cmd(drone_id, cmd, **args):
@@ -48,6 +55,7 @@ def script(i, home, geofence_test):
             (8.0, drone_cmd(i, "go_to", x=-5.0, y=-5.0, z=HEIGHT, duration=2.0)),
             (8.0, drone_cmd(i, "go_to", x=x, y=y, z=3.0, duration=2.0)),
         ]
+    steps += [(at, drone_cmd(i, "inject_fault", fault=fault)) for at, fault in INJECT.get(i, [])]
     return sorted(steps, key=lambda s: s[0])
 
 
@@ -144,7 +152,17 @@ class Session:
         ok = self.errors == 0
         for i in self.ids:
             m = self.latest[i]
-            if self.cut_after is None:
+            injected = {f for _, f in INJECT.get(i, [])}
+            if injected:
+                good = bool(m["faults"])
+                if injected & GOES_DOWN:
+                    good = good and m["hlState"] == "LANDED" and m["z"] < 0.15
+                if "ranger" in injected:
+                    good = good and m["ranger"]["front"] is None
+                if "flow" in injected:
+                    good = good and m["flowZ"] is None
+                print(f"  [{'OK ' if good else 'BAD'}] {i}: {m['hlState']} at z={m['z']:.2f}, faults {m['faults']}")
+            elif self.cut_after is None:
                 hx, hy, hz = self.home[i]
                 dist = math.dist((m["x"], m["y"], m["z"]), (hx, hy, hz))
                 good = m["hlState"] == "LANDED" and dist < 0.1 and m["led"] == "#ffffff"
@@ -192,8 +210,16 @@ def main():
     parser.add_argument("--port", type=int, default=5000)
     parser.add_argument("--cut-after", type=float, help="stop heartbeats after this many seconds (failsafe test)")
     parser.add_argument("--cut-drone", help="cut_link test: only stop the heartbeats of this drone (default after 7 s)")
+    parser.add_argument("--inject", action="append", default=[], metavar="DRONE:FAULT[@SECONDS]",
+                        help="fault test: send inject_fault to a drone (default after 6 s), e.g. cf1:flow@6")
     parser.add_argument("--keep-running", action="store_true", help="don't exit after the scripted flight")
     args = parser.parse_args()
+    for spec in args.inject:
+        drone, _, rest = spec.partition(":")
+        fault, _, at = rest.partition("@")
+        if not drone or not fault:
+            parser.error(f"--inject expects DRONE:FAULT[@SECONDS], got {spec!r}")
+        INJECT.setdefault(drone, []).append((float(at) if at else 6.0, fault))
     try:
         cut_after = args.cut_after if args.cut_after is not None or not args.cut_drone else 7.0
         ok = asyncio.run(serve(args.port, cut_after, args.cut_drone, args.keep_running))

@@ -249,6 +249,14 @@ public class World : IGrid
             if (arr[i] > 0) yield return (i % Width, i / Width, arr[i]);
     }
 
+    /// <summary>Remove every hazard of one type (used to put the fire out).</summary>
+    public void ClearHazard(HazardType type)
+    {
+        Array.Clear(_intensity[type]);
+        Array.Clear(_discovered[type]);
+        HazardVersion++;
+    }
+
     /// <summary>Remove all hazards (used by reset).</summary>
     public void ClearHazards()
     {

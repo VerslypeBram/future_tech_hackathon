@@ -42,29 +42,44 @@
       "type": "object",
       "properties": {
         "front": {
-          "type": "number",
+          "type": [
+            "number",
+            "null"
+          ],
           "minimum": 0,
-          "description": "m, multi-ranger deck"
+          "description": "m, multi-ranger deck; null = sensor broken"
         },
         "back": {
-          "type": "number",
+          "type": [
+            "number",
+            "null"
+          ],
           "minimum": 0,
-          "description": "m, multi-ranger deck"
+          "description": "m, multi-ranger deck; null = sensor broken"
         },
         "left": {
-          "type": "number",
+          "type": [
+            "number",
+            "null"
+          ],
           "minimum": 0,
-          "description": "m, multi-ranger deck"
+          "description": "m, multi-ranger deck; null = sensor broken"
         },
         "right": {
-          "type": "number",
+          "type": [
+            "number",
+            "null"
+          ],
           "minimum": 0,
-          "description": "m, multi-ranger deck"
+          "description": "m, multi-ranger deck; null = sensor broken"
         },
         "up": {
-          "type": "number",
+          "type": [
+            "number",
+            "null"
+          ],
           "minimum": 0,
-          "description": "m, multi-ranger deck"
+          "description": "m, multi-ranger deck; null = sensor broken"
         }
       },
       "required": [
@@ -77,9 +92,12 @@
       "additionalProperties": false
     },
     "flowZ": {
-      "type": "number",
+      "type": [
+        "number",
+        "null"
+      ],
       "minimum": 0,
-      "description": "m, flow deck height"
+      "description": "m, flow deck height; null = flow deck broken"
     },
     "hlState": {
       "enum": [
@@ -93,6 +111,15 @@
     "led": {
       "type": "string",
       "pattern": "^#[0-9a-fA-F]{6}$"
+    },
+    "faults": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "uniqueItems": true,
+      "description": "Faults the drone detects itself (same strings as state.drones[].faults)"
     }
   },
   "required": [

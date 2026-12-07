@@ -3,12 +3,15 @@
 // same ones the real backend takes (the viewer's control buttons send them).
 //   start_mapping  the drones of every floor fly routes that see their whole floor (5x speed), dock again -> MAPPING_COMPLETE
 //   approve_map    -> READY_FOR_EMERGENCY
+//   extinguish     puts out every fire; patrolling drones and the lit door fly home
 //   ignite         fire in a cell of the ground floor (smoke drifts into the atrium, a gas leak follows);
 //                  a detector reached by fire or smoke goes off and sounds the alarm a few seconds later
-//   trigger_alarm  ground floor: cf1 scans the fire and escorts the trapped person out,
+//   trigger_alarm  ground floor: cf1 scans the fire and escorts the trapped person out around the fire,
 //                  (drones never pass a closed door: they look through the glass next to it and
 //                  measure the air coming under it instead)
-//                  cf2 guides the firefighters in, cf3 inspects the facade; other floors search and return
+//                  cf2 guides the firefighters to the fire room's door and keeps it lit; cf3, and cf1 after
+//                  the escort, patrol the rest of the floor; other floors patrol theirs. All of it until
+//                  land_all or reset, since the mock's fire never goes out
 //   land_all, cut_link (droneId), reset
 // Drones off the ground floor carry a `floor` and their floor's scan goes in `knownByFloor` (mock-only extras).
 import mapJson from '../../../shared/map.json';
@@ -36,7 +39,8 @@ const MAP_SPEEDUP = 5;
 /** ...and faster where needed, so every floor is scanned in about this many seconds */
 const MAP_FLIGHT_S = 30;
 /** seconds the drones of the other floors search their floor during an alarm */
-const SEARCH_TOUR_S = 16;
+/** s; drones keep patrolling while the fire burns (the mock's fire never goes out: until land all or reset) */
+const PATROL_S = 1800;
 /** seconds from the first detector going off to the automatic alarm */
 const ALARM_DELAY_S = 4;
 /** smoke this thick in a detector's cell sets it off */
@@ -47,7 +51,7 @@ const SCAN_RANGE = 4.0;
 const SMOKE_AFTER_S = 8;
 const GAS_AFTER_S = 10;
 const ESCORT_SPEED = 0.6; // walking pace
-const LED = { off: '#000000', map: '#00aaff', scan: '#ff4400', escort: '#22c55e', guide: '#8b5cf6', window: '#14b8a6' };
+const LED = { off: '#000000', map: '#00aaff', scan: '#ff4400', escort: '#22c55e', door: '#ffffff', window: '#14b8a6' };
 
 const OPEN_SPACES = new Set(['corridor', 'atrium', 'lobby']);
 
@@ -123,6 +127,18 @@ class Script {
     return this;
   }
 
+  /** Drops every leg after the last one in `mode` (false if there is none), so a new ending can be added. */
+  cutAfter(mode: DroneMode): boolean {
+    let i = -1;
+    this.legs.forEach((l, k) => { if (l.mode === mode) i = k; });
+    if (i < 0) return false;
+    const last = this.legs[i];
+    this.legs = this.legs.slice(0, i + 1);
+    this.t = last.t1;
+    this.pos = last.at(last.t1 - last.t0).p;
+    return true;
+  }
+
   hold(mode: DroneMode, dur: number, led = LED.off) {
     const p = this.pos;
     return this.push(mode, led, dur, () => ({ p, yaw: null }));
@@ -136,7 +152,11 @@ class Script {
 
   /** planned flight over the walkable grid at height z */
   fly(mode: DroneMode, to: P2, speed: number, led = LED.off, z = FLY_Z) {
-    const pts = planPath(this.map, [this.pos[0], this.pos[1]], to);
+    return this.along(mode, planPath(this.map, [this.pos[0], this.pos[1]], to), speed, led, z);
+  }
+
+  /** fly along planned waypoints (e.g. a route around the fire) */
+  along(mode: DroneMode, pts: P2[], speed: number, led = LED.off, z = FLY_Z) {
     const path: Vec3[] = [this.pos, ...pts.map(([x, y]) => [x, y, z] as Vec3)];
     return this.push(mode, led, polyLen(path, false) / speed, (dt) => samplePath(path, dt * speed, false));
   }
@@ -214,35 +234,6 @@ function buildTours(plan: AlarmPlan): Vec3[][] {
 }
 
 const pathLen2 = (from: P2, pts: P2[]) => pts.reduce((acc, p, i) => acc + Math.hypot(p[0] - (i ? pts[i - 1][0] : from[0]), p[1] - (i ? pts[i - 1][1] : from[1])), 0);
-
-function nearestExit(map: SimMap, from: P2): P2 {
-  let best: P2 = from, bl = Infinity;
-  for (const [cx, cy] of map.exits) {
-    const e: P2 = [(cx + 0.5) * map.cellSize, (cy + 0.5) * map.cellSize];
-    const l = pathLen2(from, planPath(map, from, e));
-    if (l < bl) { bl = l; best = e; }
-  }
-  return best;
-}
-
-/** A floor cell right next to the glass facade, closest to a point. */
-function windowSpot(map: SimMap, near: P2): P2 | null {
-  const { width: W, height: H, cellSize: cs } = map;
-  let best: P2 | null = null, bd = Infinity;
-  for (let cy = 1; cy < H - 1; cy++)
-    for (let cx = 1; cx < W - 1; cx++) {
-      if (map.cells[cy * W + cx] !== CELL.WINDOW) continue;
-      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-        // two cells in from the glass, so the drone hovers just inside
-        const x = cx + dx * 2, y = cy + dy * 2;
-        if (map.cells[y * W + x] !== CELL.FLOOR || map.cells[(cy + dy) * W + cx + dx] !== CELL.FLOOR) continue;
-        const p: P2 = [(x + 0.5) * cs, (y + 0.5) * cs];
-        const d = Math.hypot(p[0] - near[0], p[1] - near[1]);
-        if (d < bd) { bd = d; best = p; }
-      }
-    }
-  return best;
-}
 
 /** True when no wall or outside cell lies strictly between (x0, y0) and (x1, y1) on the grid (Bresenham). */
 function lineOfSight(map: SimMap, x0: number, y0: number, x1: number, y1: number): boolean {
@@ -386,7 +377,12 @@ interface DoorStop {
   /** room cells right behind the door: what the drone's sensors read */
   air: number[];
 }
-interface AlarmPlan { map: SimMap; stops: DoorStop[] }
+interface AlarmPlan {
+  map: SimMap;
+  stops: DoorStop[];
+  /** every door, open or shut, with the rooms on either side of it */
+  doors: { door: Door; front: string | undefined; back: string | undefined }[];
+}
 
 const GLASS_RANGE = 10; // m, how far a drone sees into a room through the sidelight
 const SNIFF_RANGE = 4; // m, how far from the door the air that comes under it reaches
@@ -430,13 +426,22 @@ export function alarmPlanOf(map: SimMap): AlarmPlan {
       const i = y * W + x;
       if (cells[i] === CELL.WALL || cells[i] === CELL.OUTSIDE) continue;
       const dm = Math.hypot((x + 0.5) * cs - inside[0], (y + 0.5) * cs - inside[1]);
-      if (dm <= GLASS_RANGE && lineOfSight(am, ix, iy, x, y)) see.push(i);
+      if (d.side && dm <= GLASS_RANGE && lineOfSight(am, ix, iy, x, y)) see.push(i); // no sidelight: nothing to look through
       if (dm <= SNIFF_RANGE) sniff.push(i);
       if (dm <= 1.5) air.push(i);
     }
     stops.push({ door: d, spot, room, roomName: r?.name ?? 'een lokaal', see, sniff, air });
   }
-  const plan = { map: am, stops };
+  // which room lies on each side of a door (front = along n, back = against n)
+  const sideRoom = (d: Door, k: number) => {
+    for (const m of [0.6, 0.9, 1.2]) {
+      const i = idx([d.c[0] + d.n[0] * m * k, d.c[1] + d.n[1] * m * k]);
+      if (roomOf.has(i)) return roomOf.get(i);
+    }
+    return undefined;
+  };
+  const sides = doors.map((d) => ({ door: d, front: sideRoom(d, 1), back: sideRoom(d, -1) }));
+  const plan = { map: am, stops, doors: sides };
   alarmCache.set(map, plan);
   return plan;
 }
@@ -602,6 +607,57 @@ interface Escort {
 const toCell = (map: SimMap, p: P2): [number, number] => cellOf(map, p[0], p[1]);
 const cellPt = (map: SimMap, c: [number, number]): P2 => [(c[0] + 0.5) * map.cellSize, (c[1] + 0.5) * map.cellSize];
 
+// ---------- routes around the fire ----------
+
+const HOT_HEAT = 0.45; // heat at or above this is "very hot": no route goes through it
+const FIRE_SEAT_R = 1.5; // m around the seat of the fire kept clear, also before the fire has spread there
+const FIRE_STAND_OFF = 2.5; // m, closest a drone hangs to a fire that has no door in front of it
+const ROUTE_GROW = [2, 1, 0]; // cells of extra clearance around hot cells, relaxed until a route exists
+
+/** The map with the hot cells (grown by `grow` cells) walled off, except the cells of `keep`. */
+function avoidMap(map: SimMap, hot: Set<number>, grow: number, keep: P2[]): SimMap {
+  const { width: W, height: H } = map;
+  const cells = map.cells.slice();
+  for (const i of hot) {
+    const x = i % W, y = (i - x) / W;
+    for (let dy = -grow; dy <= grow; dy++)
+      for (let dx = -grow; dx <= grow; dx++) {
+        const u = x + dx, v = y + dy;
+        if (u < 0 || v < 0 || u >= W || v >= H || Math.abs(dx) + Math.abs(dy) > grow) continue;
+        const c = cells[v * W + u];
+        if (c === CELL.FLOOR || c === CELL.DOOR || c === CELL.EXIT) cells[v * W + u] = CELL.WALL;
+      }
+  }
+  for (const p of keep) {
+    const [x, y] = cellOf(map, p[0], p[1]);
+    if (x >= 0 && y >= 0 && x < W && y < H) cells[y * W + x] = map.cells[y * W + x];
+  }
+  return { ...map, cells };
+}
+
+/** Shortest route that keeps clear of the hot cells, with as much clearance as the building allows. */
+function safeRoute(map: SimMap, hot: Set<number>, from: P2, to: P2): P2[] {
+  for (const g of ROUTE_GROW) {
+    const pts = planPath(avoidMap(map, hot, g, [from, to]), from, to);
+    if (!(pts.length === 1 && pts[0] === to)) return pts; // planPath returns [to] when there is no route
+  }
+  return planPath(map, from, to);
+}
+
+/** The point on a route where it first comes within `r` of `p` (or the route's end), sampled every 25 cm. */
+function stopShort(from: P2, pts: P2[], p: P2, r: number): P2 {
+  let prev = from;
+  for (const q of pts) {
+    const len = Math.hypot(q[0] - prev[0], q[1] - prev[1]);
+    for (let k = 0; k <= len; k += 0.25) {
+      const x = prev[0] + ((q[0] - prev[0]) * k) / (len || 1), y = prev[1] + ((q[1] - prev[1]) * k) / (len || 1);
+      if (Math.hypot(x - p[0], y - p[1]) < r) return [x, y];
+    }
+    prev = q;
+  }
+  return prev;
+}
+
 export function startMock(h: Handlers): { stop: () => void; send: (cmd: Command) => void } {
   const map = mapJson as unknown as SimMap;
   const liveFloor = map.floor ?? 0;
@@ -619,6 +675,33 @@ export function startMock(h: Handlers): { stop: () => void; send: (cmd: Command)
   const plan = alarmPlanOf(map);
   const reachable = (p: P2) => { const [x, y] = cellOf(plan.map, p[0], p[1]); return !!reachOf(plan.map)[y * map.width + x]; };
   /** the closed door to look through for a point that can't be reached: one into its room, nearest first */
+  const roomAt = (p: P2) => {
+    const [x, y] = cellOf(map, p[0], p[1]);
+    return map.rooms.find((r) => r.cells.some(([cx, cy]) => cx === x && cy === y))?.id;
+  };
+  const freeOnPlan = (p: P2) => {
+    const [x, y] = cellOf(plan.map, p[0], p[1]);
+    return x >= 0 && y >= 0 && x < map.width && y < map.height && plan.map.cells[y * map.width + x] === CELL.FLOOR;
+  };
+  /**
+   * Where the firefighter drone hangs: just outside a door of the fire's room (open or shut), on the
+   * hinge side so it does not sit in front of the sidelight. Never inside the room.
+   */
+  const doorSpotFor = (p: P2): P2 | undefined => {
+    const room = roomAt(p);
+    if (!room || OPEN_SPACES.has(room)) return undefined;
+    const spots: P2[] = [];
+    for (const { door: d, front, back } of plan.doors) {
+      const k = front === room ? -1 : back === room ? 1 : 0; // along n, out of the fire room
+      if (!k) continue;
+      for (const m of [1.2, 1.0, 1.5, 0.9]) {
+        const q: P2 = [d.c[0] + d.n[0] * m * k + d.u[0] * d.hinge * 0.35, d.c[1] + d.n[1] * m * k + d.u[1] * d.hinge * 0.35];
+        if (freeOnPlan(q) && reachable(q) && roomAt(q) !== room) { spots.push(q); break; }
+      }
+    }
+    return spots.sort((a, b) => Math.hypot(a[0] - p[0], a[1] - p[1]) - Math.hypot(b[0] - p[0], b[1] - p[1]))[0];
+  };
+
   const stopFor = (p: P2): DoorStop | undefined => {
     const [x, y] = cellOf(map, p[0], p[1]);
     const room = map.rooms.find((r) => r.cells.some(([cx, cy]) => cx === x && cy === y))?.id;
@@ -736,6 +819,66 @@ export function startMock(h: Handlers): { stop: () => void; send: (cmd: Command)
     const burning = hz.hazards().find((x) => x.type === 'fire');
     const firePt = cellPt(map, burning ? burning.cell : fc);
     const [d1, d2, d3] = drones.filter((d) => d.map === map);
+    // cells no escort or guide route may cross: burning, very hot, and the seat of the fire
+    const W = map.width;
+    const hot = new Set<number>();
+    for (const x of hz.hazards()) if (x.type === 'fire' || (x.type === 'heat' && x.intensity >= HOT_HEAT)) hot.add(x.cell[1] * W + x.cell[0]);
+    const [fx, fy] = cellOf(map, firePt[0], firePt[1]);
+    const rr = Math.ceil(FIRE_SEAT_R / map.cellSize);
+    for (let dy = -rr; dy <= rr; dy++)
+      for (let dx = -rr; dx <= rr; dx++)
+        if (Math.hypot(dx, dy) * map.cellSize <= FIRE_SEAT_R && fx + dx >= 0 && fy + dy >= 0 && fx + dx < W && fy + dy < map.height) hot.add((fy + dy) * W + fx + dx);
+    const safe = (from: P2, to: P2) => safeRoute(plan.map, hot, from, to);
+    /** the exit with the shortest route around the fire */
+    const safeExit = (from: P2) => {
+      let best: { exit: P2; pts: P2[] } | null = null, bl = Infinity;
+      for (const [cx, cy] of plan.map.exits) {
+        const e: P2 = cellPt(map, [cx, cy]);
+        const pts = safe(from, e);
+        const l = pathLen2(from, pts);
+        if (l < bl) { bl = l; best = { exit: e, pts }; }
+      }
+      return best ?? { exit: from, pts: [] };
+    };
+    const here = (s: Script): P2 => [s.pos[0], s.pos[1]];
+
+    // patrol loops over the fire floor: every room and closed door except the fire's room, split over cf1
+    // and cf3 by the nearest of their docks, each loop routed around the fire
+    const fireRoom = roomAt(firePt);
+    const pts: P2[] = [];
+    const reachPlan = reachOf(plan.map);
+    for (const r of map.rooms) {
+      if (r.id === fireRoom || r.id.startsWith('stair')) continue;
+      const q = roomPoint(plan.map, r);
+      if (!q) continue;
+      const [qx, qy] = cellOf(map, q[0], q[1]);
+      if (reachPlan[qy * W + qx] && !hot.has(qy * W + qx)) pts.push(q);
+    }
+    for (const st of plan.stops) if (st.room !== fireRoom && reachable(st.spot)) pts.push(st.spot);
+    const bases: P2[] = [d1, d3].map((d) => (d ? [d.dock[0], d.dock[1]] : firePt));
+    const groups: P2[][] = bases.map(() => []);
+    for (const q of pts) {
+      const k = Math.hypot(q[0] - bases[0][0], q[1] - bases[0][1]) <= Math.hypot(q[0] - bases[1][0], q[1] - bases[1][1]) ? 0 : 1;
+      groups[k].push(q);
+    }
+    const loops: Vec3[][] = groups.map((g) => {
+      if (!g.length) return [];
+      const cx = g.reduce((a, q) => a + q[0], 0) / g.length, cy = g.reduce((a, q) => a + q[1], 0) / g.length;
+      g.sort((a, b) => Math.atan2(a[1] - cy, a[0] - cx) - Math.atan2(b[1] - cy, b[0] - cx));
+      const loop: Vec3[] = [[g[0][0], g[0][1], FLY_Z]];
+      g.forEach((q, i) => { for (const w of safe(q, g[(i + 1) % g.length])) loop.push([w[0], w[1], FLY_Z]); });
+      return loop;
+    });
+    /** fly to this drone's patrol loop and keep flying it while the fire burns */
+    const patrol = (s: Script, k: number) => {
+      const loop = loops[k];
+      if (loop?.length) {
+        s.along('SCANNING', safe(here(s), [loop[0][0], loop[0][1]]), SPEED, LED.scan);
+        s.loop('SCANNING', loop, PATROL_S, SPEED, LED.scan);
+      }
+      const d = k === 0 ? d1 : d3;
+      if (d) goHome(s, d);
+    };
     // cf1: scan the fire, find the person, escort them out, back to the dock
     // a room behind a closed door is looked into through the glass next to the door instead
     const fireStop = reachable(firePt) ? undefined : stopFor(firePt);
@@ -750,46 +893,48 @@ export function startMock(h: Handlers): { stop: () => void; send: (cmd: Command)
         if (personStop !== fireStop) s.fly('WINDOW_INSPECTION', personStop.spot, 1.0, LED.window);
         s.hold('WINDOW_INSPECTION', 10, LED.window);
       } else if (person.status === 'TRAPPED') {
-        s.fly('SCANNING', [person.x, person.y], 0.8, LED.scan);
+        s.along('SCANNING', safe(here(s), [person.x, person.y]), 0.8, LED.scan);
         const foundAt = t + s.t;
         s.hold('ESCORTING_PERSON', 2, LED.escort);
-        const exit = nearestExit(plan.map, [person.x, person.y]);
+        // out along the route that keeps clear of the fire and the worst heat, to whichever exit that makes closest
+        const { exit, pts } = safeExit([person.x, person.y]);
         const escortT0 = t + s.t;
-        const path: Vec3[] = [s.pos, ...planPath(plan.map, [person.x, person.y], exit).map(([x, y]) => [x, y, FLY_Z] as Vec3)];
-        s.fly('ESCORTING_PERSON', exit, ESCORT_SPEED, LED.escort);
+        const path: Vec3[] = [s.pos, ...pts.map(([x, y]) => [x, y, FLY_Z] as Vec3)];
+        s.along('ESCORTING_PERSON', pts, ESCORT_SPEED, LED.escort);
         escort = { t0: t, foundAt, escortT0, escortT1: t + s.t, path, exit };
         s.hold('ESCORTING_PERSON', 2.5, LED.escort);
       }
-      goHome(s, d1);
+      patrol(s, 0);
     }
     // cf2: lead the firefighters from the exit closest to the fire
     if (d2) {
       const s = start(d2, t, 1.2);
-      // to the fire, or to the closed door in front of it (the firefighters open it themselves)
-      const goal = fireStop?.spot ?? firePt;
-      const fireExit = nearestExit(plan.map, goal);
-      s.fly('GUIDING_FIREFIGHTERS', fireExit, 1.2, LED.guide).hold('GUIDING_FIREFIGHTERS', 3, LED.guide);
+      // to just outside the door of the fire's room, never into it; a fire with no door in front of it
+      // (corridor, atrium) is approached to a safe distance. The firefighters go in themselves.
+      const door = doorSpotFor(firePt);
+      const fireExit = safeExit(door ?? firePt).exit;
+      const toFire = safe(fireExit, door ?? firePt);
+      const goal = door ?? stopShort(fireExit, toFire, firePt, FIRE_STAND_OFF);
+      // LED deck off on the way, like the backend; white once it hangs at the door (below)
+      s.along('GUIDING_FIREFIGHTERS', safe(here(s), fireExit), 1.2, LED.off).hold('GUIDING_FIREFIGHTERS', 3, LED.off);
       const g0 = t + s.t;
-      const path = planPath(plan.map, fireExit, goal);
-      s.fly('GUIDING_FIREFIGHTERS', goal, 0.8, LED.guide);
+      const path = door ? toFire : safe(fireExit, goal);
+      s.along('GUIDING_FIREFIGHTERS', path, 0.8, LED.off);
       guide = { t0: g0, t1: t + s.t, path };
-      s.hold('GUIDING_FIREFIGHTERS', 4, LED.guide);
+      // hang in front of the door with the LED deck on white, like the backend does (#23)
+      // and keep the light on the door as long as the fire burns
+      s.hold('GUIDING_FIREFIGHTERS', PATROL_S, LED.door);
       goHome(s, d2);
     }
-    // cf3: look in through the glass facade
-    if (d3) {
-      const s = start(d3, t, 2);
-      const win = windowSpot(map, [d3.dock[0], d3.dock[1]]) ?? atriumPt;
-      if (win) s.fly('WINDOW_INSPECTION', win, 1.2, LED.window).hold('WINDOW_INSPECTION', 7, LED.window);
-      goHome(s, d3);
-    }
-    // the other floors: search the floor for people, then dock again
+    // cf3: patrol the floor for people still inside, together with cf1 once it has brought the person out
+    if (d3) patrol(start(d3, t, 2), 1);
+    // the other floors: keep patrolling their floor for people while the fire burns
     for (const fl of floors) {
       if (fl === map) continue;
       drones.filter((d) => d.map === fl).forEach((d, k) => {
         const s = start(d, t, 0.5 + k * 1.2);
         const tour = tourOf(d);
-        if (tour) s.loop('SCANNING', tour, SEARCH_TOUR_S, SPEED, LED.scan);
+        if (tour) s.loop('SCANNING', tour, PATROL_S, SPEED, LED.scan);
         goHome(s, d);
       });
     }
@@ -986,6 +1131,27 @@ export function startMock(h: Handlers): { stop: () => void; send: (cmd: Command)
           hz.ignite(cmd.cell, 0.8);
           if (firstFire < 0) firstFire = t;
         }
+        break;
+      case 'extinguish':
+        if (!hz.hazards().some((x) => x.type === 'fire')) break;
+        hz.extinguish();
+        firstFire = -1;
+        // no more patrols or lit doors: every drone flies home, an escort first brings its person out
+        if (phase === 'ALARM' && !landAll) {
+          for (const d of drones) {
+            const f = d.flight;
+            if (!f || lost.has(d.id)) continue;
+            const now = droneAt(d, t);
+            if (now.mode === 'DOCKED' || now.mode === 'LANDED' || now.mode === 'LANDING' || now.mode === 'RETURNING') continue;
+            const escortLeft = f.s.legs.some((l) => l.mode === 'ESCORTING_PERSON' && f.t0 + l.t1 > t);
+            if (escortLeft && f.s.cutAfter('ESCORTING_PERSON')) { goHome(f.s, d); continue; }
+            const s = new Script(alarmPlanOf(d.map).map, [now.x, now.y, now.z]);
+            goHome(s, d);
+            d.flight = { s, t0: t };
+          }
+          guide = null;
+        }
+        h.onAlert({ level: 'info', text: 'Brand geblust: de drones keren terug' });
         break;
       case 'trigger_alarm':
         if (phase !== 'ALARM' && !landAll) startAlarm(t);

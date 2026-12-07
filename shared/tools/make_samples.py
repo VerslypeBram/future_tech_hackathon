@@ -125,9 +125,20 @@ state = {
     "routes": [{"id": "r1", "kind": "escort", "droneId": "cf1", "points": route}],
 }
 
+# Second state sample: cf1 crashed, cf2 flies with a broken ranger, cf3 lands itself, one person does not follow
+faults = json.loads(json.dumps(state))
+faults["drones"][0].update(mode="CRASHED", z=0.0, battery=0.05, led="#ff0000", faults=["motor_m2", "battery"], lastSeenMs=4200)
+faults["drones"][1].update(faults=["ranger_front"], lastSeenMs=40)
+faults["drones"][2].update(mode="EMERGENCY_LANDING", z=0.4, linkOk=False, faults=["flow"], lastSeenMs=2600)
+for d in faults["drones"][3:]:
+    d.update(faults=[], lastSeenMs=50)
+faults["persons"][0]["status"] = "UNRESPONSIVE"
+faults["routes"] = []
+
 cf1 = state["drones"][0]
 samples = {
     "state": state,
+    "state_faults": faults,
     "command": {"type": "ignite", "cell": list(fire)},
     "alert": {"level": "critical", "text": f"Persoon gevonden in {person_room['name']}", "targetId": "p1"},
     "drone_cmd": {"type": "drone_cmd", "id": "cf1", "cmd": "go_to",
@@ -140,7 +151,7 @@ samples = {
 
 def dump(name, doc):
     text = json.dumps(doc, indent=2, ensure_ascii=False)
-    if name == "state":  # keep the long index list on one line
+    if name.startswith("state"):  # keep the long index list on one line
         text = text.replace(json.dumps(known, indent=2), json.dumps(known, separators=(",", ":")))
     (SHARED / "samples" / f"{name}.json").write_text(text + "\n", encoding="utf-8")
 

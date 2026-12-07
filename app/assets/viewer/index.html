@@ -5,10 +5,45 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
   <title>Drone Ops 3D</title>
   <style>
-    /* Fonts bundled with the app (../fonts), also for the map labels. */
+    /* Fonts bundled with the app (../fonts), also for the labels. */
     @font-face { font-family: 'Inter'; src: url('../fonts/Inter.ttf') format('truetype'); font-weight: 100 900; }
-    html, body { margin: 0; height: 100%; overflow: hidden; background: #EDEDED; touch-action: none; }
+    /* App design tokens (DESIGN_SYSTEM.md), same as the React viewer. */
+    :root {
+      --primary: #FF5A1F; --ink: #111111; --ink-secondary: #5B5B5B; --ink-tertiary: #8E8E8E;
+      --line: #E6E6E6; --surface: #FFFFFF; --success: #1F9D55; --warning: #F2A900;
+      --critical: #D92D20; --radius: 2px; --shadow-overlay: 0 4px 16px rgba(17, 17, 17, 0.08);
+      --font-body: 'Inter', system-ui, sans-serif;
+    }
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #EEF2F6; touch-action: none; }
     canvas { display: block; }
+
+    /* room and exit labels */
+    .label { background: rgba(255, 255, 255, 0.85); padding: 2px 8px; border: 1px solid var(--line); border-radius: var(--radius); font: 500 12px/16px var(--font-body); letter-spacing: 0.2px; color: var(--ink); white-space: nowrap; pointer-events: none; user-select: none; }
+    .label.exit { background: var(--success); border-color: var(--success); color: var(--surface); font-weight: 600; letter-spacing: 1.2px; text-transform: uppercase; }
+
+    /* drone label: mode colour dot, id, mode, battery bar */
+    .dlabel { --c: var(--ink-tertiary); display: flex; align-items: center; gap: 6px; padding: 3px 8px 3px 6px; border-radius: var(--radius); background: rgba(255, 255, 255, 0.92); color: var(--ink); font: 500 11px/1.2 var(--font-body); letter-spacing: 0.2px; white-space: nowrap; pointer-events: none; user-select: none; border: 1px solid var(--line); border-top: 2px solid var(--c); box-shadow: var(--shadow-overlay); }
+    .dlabel b { font-weight: 600; }
+    .dlabel .dl-dot { width: 7px; height: 7px; border-radius: 1px; background: var(--c); }
+    .dlabel .dl-mode { color: var(--ink-secondary); }
+    .dlabel .dl-bat { position: relative; width: 22px; height: 8px; border-radius: 1px; border: 1px solid var(--ink-tertiary); box-sizing: border-box; padding: 1px; }
+    .dlabel .dl-bat::after { content: ''; position: absolute; right: -3px; top: 2px; width: 2px; height: 2px; background: var(--ink-tertiary); }
+    .dlabel .dl-bat i { display: block; height: 100%; background: var(--success); }
+    .dlabel.low .dl-bat i { background: var(--warning); }
+    .dlabel.lit { box-shadow: 0 0 10px rgba(255, 246, 224, 0.6), var(--shadow-overlay); }
+    .dlabel.lit .dl-dot { background: #fff6e0; box-shadow: 0 0 0 1px var(--warning); }
+    .dlabel.lost, .dlabel.crashed { opacity: 0.9; }
+    .dlabel.lost .dl-mode, .dlabel.crashed .dl-mode { color: var(--c); font-weight: 600; }
+    .dlabel.lost .dl-dot { animation: pulse 0.7s ease-in-out infinite; }
+
+    /* person label: status bar on the left, id, status, priority */
+    .plabel { --s: var(--critical); display: flex; align-items: center; gap: 6px; padding: 3px 8px 3px 6px; border-radius: var(--radius); background: rgba(255, 255, 255, 0.94); color: var(--ink); font: 500 11px/1.2 var(--font-body); white-space: nowrap; pointer-events: none; user-select: none; border: 1px solid var(--line); border-left: 3px solid var(--s); box-shadow: var(--shadow-overlay); }
+    .plabel b { font-weight: 600; }
+    .plabel .pl-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--s); }
+    .plabel.trapped .pl-dot, .plabel.unresponsive .pl-dot { animation: pulse 1s ease-in-out infinite; }
+    .plabel .pl-prio { margin-left: 2px; padding: 0 5px; border-radius: var(--radius); background: var(--s); color: var(--surface); font-weight: 600; font-size: 10px; }
+    @keyframes pulse { 50% { transform: scale(1.4); } }
+    @media (prefers-reduced-motion: reduce) { .dlabel .dl-dot, .plabel .pl-dot { animation: none !important; } }
   </style>
 </head>
 <body>

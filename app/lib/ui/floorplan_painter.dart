@@ -12,8 +12,9 @@ class DronePose {
   final double x, y, yaw; // meters, degrees
   final Color led;
   final bool linkOk;
+  final DroneMode mode; // crashed and lost get their own look
 
-  const DronePose(this.id, this.x, this.y, this.yaw, this.led, this.linkOk);
+  const DronePose(this.id, this.x, this.y, this.yaw, this.led, this.linkOk, [this.mode = DroneMode.unknown]);
 }
 
 /// Where the map sits in a canvas of a given size: the painter draws with it
@@ -85,6 +86,10 @@ class FloorplanPainter extends CustomPainter {
   /// Reduced motion: one static ring instead of two growing ones.
   final bool reduceMotion;
 
+  /// 1 normally; lower while the data is out of date (drone dots fade, the
+  /// map stays).
+  final double droneOpacity;
+
   FloorplanPainter({
     required this.map,
     required this.state,
@@ -95,12 +100,13 @@ class FloorplanPainter extends CustomPainter {
     this.phase,
     this.ripple,
     this.reduceMotion = false,
+    this.droneOpacity = 1,
   });
 
   /// Escort = blue (`info`), firefighter = orange (`primary`) (§2.3).
   static const routeColors = {
-    'escort': AppColors.info,
-    'firefighter': AppColors.primary,
+    RouteKind.escort: AppColors.info,
+    RouteKind.firefighter: AppColors.primary,
   };
 
   static const _cellColors = {
@@ -111,9 +117,10 @@ class FloorplanPainter extends CustomPainter {
     CellType.exit: AppColors.success,
   };
   static const _personColors = {
-    'TRAPPED': AppColors.critical,
-    'ESCORTED': AppColors.primary,
-    'SAFE': AppColors.success,
+    PersonStatus.trapped: AppColors.critical,
+    PersonStatus.unresponsive: AppColors.criticalPressed,
+    PersonStatus.escorted: AppColors.primary,
+    PersonStatus.safe: AppColors.success,
   };
 
   @override
@@ -162,11 +169,11 @@ class FloorplanPainter extends CustomPainter {
         final c = Offset((h.cell[0] + 0.5) * cs, (h.cell[1] + 0.5) * cs);
         final r = cs * (1.2 + 1.6 * h.intensity);
         final (inner, outer) = switch (h.type) {
-          'fire' => (AppColors.critical, AppColors.fireOuter),
-          'smoke' => (AppColors.smoke, AppColors.smoke),
-          _ => (AppColors.warning, AppColors.warning),
+          HazardType.fire => (AppColors.critical, AppColors.fireOuter),
+          HazardType.smoke => (AppColors.smoke, AppColors.smoke),
+          HazardType.heat || HazardType.gas || HazardType.unknown => (AppColors.warning, AppColors.warning),
         };
-        final alpha = h.type == 'smoke' ? 0.35 : 0.8;
+        final alpha = h.type == HazardType.smoke ? 0.35 : 0.8;
         canvas.drawCircle(
           c,
           r,
@@ -186,12 +193,30 @@ class FloorplanPainter extends CustomPainter {
         final color = _personColors[p.status] ?? AppColors.critical;
         canvas.drawCircle(Offset(p.x, p.y), 0.42, Paint()..color = Colors.white);
         canvas.drawCircle(Offset(p.x, p.y), 0.34, Paint()..color = color);
+        if (p.status == PersonStatus.unresponsive) {
+          // Extra ring + cross: unresponsive must not read as plain "trapped".
+          canvas.drawCircle(
+              Offset(p.x, p.y),
+              0.58,
+              Paint()
+                ..color = AppColors.criticalPressed
+                ..style = PaintingStyle.stroke
+                ..strokeWidth = 0.1);
+          final cross = Paint()
+            ..color = Colors.white
+            ..strokeWidth = 0.07
+            ..strokeCap = StrokeCap.round;
+          canvas.drawLine(Offset(p.x - 0.14, p.y - 0.14), Offset(p.x + 0.14, p.y + 0.14), cross);
+          canvas.drawLine(Offset(p.x - 0.14, p.y + 0.14), Offset(p.x + 0.14, p.y - 0.14), cross);
+        }
       }
     }
 
+    if (droneOpacity < 1) canvas.saveLayer(null, Paint()..color = Color.fromRGBO(0, 0, 0, droneOpacity));
     for (final d in drones) {
       _drawDrone(canvas, d);
     }
+    if (droneOpacity < 1) canvas.restore();
 
     final sel = s?.persons.where((p) => p.discovered && p.id == selectedId).firstOrNull;
     if (sel != null) {
@@ -262,7 +287,7 @@ class FloorplanPainter extends CustomPainter {
     final color = routeColors[r.kind] ?? AppColors.ink;
     final flash = r.droneId != null && r.droneId == flashDroneId;
     final w = (flash ? 6.0 : 3.0) / scale;
-    final dashed = r.kind == 'escort' && phase != null;
+    final dashed = r.kind == RouteKind.escort && phase != null;
 
     final path = Path()..moveTo(r.points.first[0], r.points.first[1]);
     for (final p in r.points.skip(1)) {
@@ -326,14 +351,37 @@ class FloorplanPainter extends CustomPainter {
   /// §6.10: 16 px primary square, 2 px white outline, heading tick.
   void _drawDrone(Canvas canvas, DronePose d) {
     const half = 0.28;
+    if (d.mode == DroneMode.crashed) {
+      // Red cross at the last position.
+      final p = Paint()
+        ..color = AppColors.critical
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 0.14
+        ..strokeCap = StrokeCap.round;
+      final halo = Paint()
+        ..color = Colors.white
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 0.26
+        ..strokeCap = StrokeCap.round;
+      const r = half * 1.2;
+      for (final paint in [halo, p]) {
+        canvas.drawLine(Offset(d.x - r, d.y - r), Offset(d.x + r, d.y + r), paint);
+        canvas.drawLine(Offset(d.x - r, d.y + r), Offset(d.x + r, d.y - r), paint);
+      }
+      return;
+    }
+    // A lost drone stays where it was last seen, faded.
+    final lost = d.mode == DroneMode.lost;
+    if (lost) canvas.saveLayer(null, Paint()..color = const Color.fromRGBO(0, 0, 0, 0.4));
     canvas.save();
     canvas.translate(d.x, d.y);
     canvas.rotate(d.yaw * pi / 180);
     final sq = Rect.fromCenter(center: Offset.zero, width: half * 2, height: half * 2);
     canvas.drawRect(sq.inflate(0.08), Paint()..color = Colors.white);
     canvas.drawRect(sq, Paint()..color = d.linkOk ? AppColors.primary : AppColors.inkTertiary);
-    canvas.drawRect(Rect.fromLTWH(half, -0.05, 0.3, 0.1), Paint()..color = AppColors.ink);
+    canvas.drawRect(const Rect.fromLTWH(half, -0.05, 0.3, 0.1), Paint()..color = AppColors.ink);
     canvas.restore();
+    if (lost) canvas.restore();
   }
 
   @override
@@ -344,6 +392,7 @@ class FloorplanPainter extends CustomPainter {
       old.emergency != emergency ||
       old.selectedId != selectedId ||
       old.flashDroneId != flashDroneId ||
+      old.droneOpacity != droneOpacity ||
       old.phase != phase;
 }
 

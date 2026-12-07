@@ -8,7 +8,7 @@ import type { Command, Phase } from '../types';
 interface Btn {
   label: string;
   hint: string;
-  kind: 'primary' | 'fire' | 'alarm' | 'warn' | 'plain';
+  kind: 'primary' | 'fire' | 'water' | 'alarm' | 'warn' | 'plain';
   cmd: () => Command | null;
   /** when the button can be pressed */
   on: (phase: Phase, flying: boolean, fire: boolean, paused?: boolean) => boolean;
@@ -27,6 +27,7 @@ const BUTTONS: Btn[] = [
     },
     on: (p) => p !== 'LANDING_ALL',
   },
+  { label: 'Brand blussen', hint: 'Blust elke brand: de drones die patrouilleren of een deur verlichten vliegen terug', kind: 'water', cmd: () => ({ type: 'extinguish' }), on: (_p, _f, fire) => fire },
   { label: 'Alarm', hint: 'Brandalarm: alle drones vertrekken', kind: 'alarm', cmd: () => ({ type: 'trigger_alarm' }), on: (p) => p !== 'ALARM' && p !== 'LANDING_ALL' },
   { label: 'Alle drones landen', hint: 'Noodlanding van elke vliegende drone', kind: 'warn', cmd: () => ({ type: 'land_all' }), on: (p, flying) => flying && p !== 'LANDING_ALL' },
   { label: 'Terug naar dock', hint: 'Elke vliegende drone vliegt terug naar zijn dock en laadt op', kind: 'warn', cmd: () => ({ type: 'return_home' }), on: (p, flying, _f, paused) => flying && !paused && p !== 'LANDING_ALL' },
