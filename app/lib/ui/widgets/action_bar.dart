@@ -4,7 +4,6 @@ import 'package:flutter/material.dart';
 
 import '../../models/models.dart';
 import '../../state/jury.dart';
-import '../labels.dart';
 import '../theme/theme.dart';
 import 'ds_widgets.dart';
 import 'jury_controls.dart';
@@ -12,16 +11,20 @@ import 'jury_controls.dart';
 /// §6.7 Action bar of the standby dashboard, compact (one row): one step
 /// button that follows the phase (Start mapping → Approve map) and the
 /// press-and-hold Trigger alarm. Each command is only enabled in the phase
-/// the backend accepts it in ([commandPhase]). While a drone flies (the
+/// the backend accepts it in ([CommandType.requiredPhase]). While a drone flies (the
 /// mapping flight), the red *Alles landen* takes the place of the alarm
 /// button: Trigger alarm is not possible then anyway.
 class StandbyActionBar extends StatefulWidget {
-  final String? phase;
+  final Phase? phase;
   final double coverage;
   final StateData? state;
   final void Function(Command) onCommand;
 
-  const StandbyActionBar({super.key, required this.phase, this.coverage = 0, this.state, required this.onCommand});
+  /// False while there is no connection: the step and alarm buttons are
+  /// disabled (commands are never queued).
+  final bool enabled;
+
+  const StandbyActionBar({super.key, required this.phase, this.coverage = 0, this.state, this.enabled = true, required this.onCommand});
 
   /// A sent command stays "busy" until the phase changes, at most this long.
   static const busyTimeout = Duration(seconds: 3);
@@ -31,7 +34,7 @@ class StandbyActionBar extends StatefulWidget {
 }
 
 class _StandbyActionBarState extends State<StandbyActionBar> {
-  String? _pending;
+  CommandType? _pending;
   Timer? _timeout;
 
   @override
@@ -51,43 +54,43 @@ class _StandbyActionBarState extends State<StandbyActionBar> {
     _pending = null;
   }
 
-  void _run(String type) {
-    setState(() => _pending = type);
+  void _run(Command cmd) {
+    setState(() => _pending = cmd.type);
     _timeout?.cancel();
     _timeout = Timer(StandbyActionBar.busyTimeout, () {
       if (mounted) setState(_clear);
     });
-    widget.onCommand(Command(type));
+    widget.onCommand(cmd);
   }
 
-  /// The callback for [type], or null (disabled) in the wrong phase or
+  /// The callback for [cmd], or null (disabled) in the wrong phase or
   /// while another command is pending.
-  VoidCallback? _action(String type) =>
-      _pending == null && widget.phase == commandPhase[type] ? () => _run(type) : null;
+  VoidCallback? _action(Command cmd) =>
+      widget.enabled && _pending == null && widget.phase == cmd.type.requiredPhase ? () => _run(cmd) : null;
 
   @override
   Widget build(BuildContext context) {
     // The step the mapping flow is at: (command or null, label, icon).
-    final (String? type, String label, IconData icon) = switch (widget.phase) {
-      'PRE_MAPPING' => ('start_mapping', 'Mappen starten', Icons.radar),
-      'MAPPING' => (null, 'Karteren… ${(widget.coverage * 100).round()} %', Icons.radar),
-      'MAPPING_COMPLETE' => ('approve_map', 'Kaart goedkeuren', Icons.check),
-      'READY_FOR_EMERGENCY' => (null, 'Kaart goedgekeurd', Icons.verified_outlined),
+    final (Command? cmd, String label, IconData icon) = switch (widget.phase) {
+      Phase.preMapping => (const Command.startMapping(), 'Mappen starten', Icons.radar),
+      Phase.mapping => (null, 'Mapping… ${(widget.coverage * 100).round()} %', Icons.radar),
+      Phase.mappingComplete => (const Command.approveMap(), 'Kaart goedkeuren', Icons.check),
+      Phase.readyForEmergency => (null, 'Kaart goedgekeurd', Icons.verified_outlined),
       _ => (null, 'Wachten op data', Icons.hourglass_empty),
     };
     final step = _BarButton(
       icon: icon,
       label: label,
-      busy: type != null && _pending == type,
-      onPressed: type == null ? null : _action(type),
+      busy: cmd != null && _pending == cmd.type,
+      onPressed: cmd == null ? null : _action(cmd),
     );
     Widget alarm({required bool hint}) => canLandAll(widget.state)
         ? LandAllButton(state: widget.state, showHint: hint)
         : HoldButton(
           label: 'Alarm starten',
           icon: Icons.local_fire_department_outlined,
-          busy: _pending == 'trigger_alarm',
-          onConfirmed: _action('trigger_alarm'),
+          busy: _pending == CommandType.triggerAlarm,
+          onConfirmed: _action(const Command.triggerAlarm()),
           compact: true,
           showHint: hint,
         );

@@ -62,7 +62,9 @@ class _CriticalFlashState extends ConsumerState<CriticalFlash> with SingleTicker
   }
 }
 
-/// Info / warning toasts at the bottom right, above the action bar; tap to dismiss.
+/// Info / warning toasts at the bottom right of the area it is placed in;
+/// tap to dismiss. The home screen puts it over the content, so the toasts
+/// sit just above the action, emergency or tab bar (never over them).
 class ToastHost extends ConsumerWidget {
   const ToastHost({super.key});
 
@@ -73,8 +75,7 @@ class ToastHost extends ConsumerWidget {
     return Align(
       alignment: Alignment.bottomRight,
       child: Padding(
-        // Above the action / tab bar; the top stays free for the critical banner.
-        padding: const EdgeInsets.only(bottom: 96, right: AppSpace.lg, left: AppSpace.lg),
+        padding: const EdgeInsets.only(bottom: AppSpace.lg, right: AppSpace.lg, left: AppSpace.lg),
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 360),
           child: Column(

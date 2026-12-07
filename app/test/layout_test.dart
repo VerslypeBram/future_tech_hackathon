@@ -4,7 +4,7 @@ import 'package:drone_app/models/models.dart';
 import 'package:drone_app/state/providers.dart';
 import 'package:drone_app/state/selection.dart';
 import 'package:drone_app/ui/widgets/person_list.dart';
-import 'package:drone_app/ui/home_screen.dart';
+import 'package:drone_app/ui/home/home_screen.dart';
 import 'package:drone_app/ui/settings_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -50,7 +50,7 @@ void main() {
       final c = ProviderScope.containerOf(t.element(find.byType(HomeScreen)));
       final src = c.read(dataSourceProvider) as MockDataSource;
       src.skipToReady();
-      await src.send(const Command('trigger_alarm'));
+      await src.send(const Command.triggerAlarm());
       // Let the drones find the persons too.
       for (var i = 0; i < 40; i++) {
         await t.pump(const Duration(milliseconds: 500));
@@ -66,7 +66,7 @@ void main() {
       final c = ProviderScope.containerOf(t.element(find.byType(HomeScreen)));
       final src = c.read(dataSourceProvider) as MockDataSource;
       src.skipToReady();
-      await src.send(const Command('trigger_alarm'));
+      await src.send(const Command.triggerAlarm());
       // Persons found, escort under way (routes on the map).
       for (var i = 0; i < 24; i++) {
         await t.pump(const Duration(milliseconds: 500));

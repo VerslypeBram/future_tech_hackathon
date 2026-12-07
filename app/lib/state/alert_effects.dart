@@ -102,7 +102,7 @@ class ToastsNotifier extends Notifier<List<Toast>> {
       _timers.remove(d.id)?.cancel();
     }
     state = all.skip(dropped.length).toList();
-    _timers[t.id] = Timer(a.level == 'warning' ? warningDuration : infoDuration, () => dismiss(t.id));
+    _timers[t.id] = Timer(a.level == AlertLevel.warning ? warningDuration : infoDuration, () => dismiss(t.id));
   }
 
   void dismiss(int id) {
@@ -133,7 +133,7 @@ final alertEffectsProvider = Provider<void>((ref) {
     for (final e in fresh) {
       lastId = e.id;
       final a = e.alert;
-      if (a.level == 'critical') {
+      if (a.critical) {
         ref.read(criticalFlashProvider.notifier).bump();
         final now = DateTime.now();
         if (ref.read(soundEnabledProvider) && (lastSound == null || now.difference(lastSound!) >= soundGap)) {

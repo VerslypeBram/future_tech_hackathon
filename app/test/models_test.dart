@@ -46,14 +46,69 @@ void main() {
     expect(d.battery, 0.93);
     expect(d.sensors.tempC, 21.0);
     expect(s.hazards.single.cell, [20, 5]);
-    expect(s.persons.single.status, 'TRAPPED');
+    expect(s.persons.single.status, PersonStatus.trapped);
     expect(s.routes.single.points.last, [6.0, 6.0]);
   });
 
   test('command json only carries relevant fields', () {
-    expect(const Command('land_all').toJson(), {'type': 'land_all'});
-    expect(const Command('ignite', cell: [3, 4]).toJson(), {'type': 'ignite', 'cell': [3, 4]});
-    expect(const Command('cut_link', droneId: 'cf1').toJson(), {'type': 'cut_link', 'droneId': 'cf1'});
+    expect(const Command.landAll().toJson(), {'type': 'land_all'});
+    expect(const Command.ignite([3, 4]).toJson(), {'type': 'ignite', 'cell': [3, 4]});
+    expect(const Command.cutLink('cf1').toJson(), {'type': 'cut_link', 'droneId': 'cf1'});
+  });
+
+  group('contract enums', () {
+    test('every known value parses back from its wire string', () {
+      for (final v in Phase.values.where((v) => v != Phase.unknown)) {
+        expect(Phase.fromWire(v.wire), v);
+      }
+      for (final v in DroneMode.values.where((v) => v != DroneMode.unknown)) {
+        expect(DroneMode.fromWire(v.wire), v);
+      }
+      for (final v in PersonStatus.values.where((v) => v != PersonStatus.unknown)) {
+        expect(PersonStatus.fromWire(v.wire), v);
+      }
+      for (final v in AlertLevel.values) {
+        expect(AlertLevel.fromWire(v.wire), v);
+      }
+      for (final v in AlertCode.values) {
+        expect(AlertCode.fromWire(v.wire), v);
+      }
+    });
+
+    test('unknown values never throw and keep the raw text', () {
+      final s = StateData.fromJson({
+        'phase': 'NEW_PHASE',
+        'drones': [
+          {'id': 'cf1', 'mode': 'NEW_MODE'},
+        ],
+        'persons': [
+          {'id': 'p1', 'status': 'NEW_STATUS'},
+        ],
+        'hazards': [
+          {'cell': [0, 0], 'type': 'lava'},
+        ],
+      });
+      expect(s.phase, Phase.unknown);
+      expect(s.unknownPhase, 'NEW_PHASE');
+      expect(s.phase.isEmergency, isTrue, reason: 'unknown phase: safest is the emergency view');
+      expect(s.drones.single.mode, DroneMode.unknown);
+      expect(s.drones.single.unknownMode, 'NEW_MODE');
+      expect(s.persons.single.status, PersonStatus.unknown);
+      expect(s.hazards.single.type, HazardType.unknown);
+      expect(s.toJson()['phase'], 'NEW_PHASE');
+      expect(Alert.fromJson({'level': 'loud', 'text': 'x', 'code': 'NEW_CODE'}).level, AlertLevel.info);
+      expect(Alert.fromJson({'level': 'info', 'text': 'x', 'code': 'NEW_CODE'}).code, isNull);
+    });
+
+    test('derived rules', () {
+      expect(Phase.values.where((p) => p.allowsIgnite), [Phase.readyForEmergency, Phase.alarm]);
+      expect(DroneMode.docked.isFlying, isFalse);
+      expect(DroneMode.lost.isFlying, isFalse);
+      expect(DroneMode.returning.isFlying, isTrue);
+      expect(CommandType.approveMap.requiredPhase, Phase.mappingComplete);
+      expect(const Command.injectFault('cf1', InjectFault.tempSensor).toJson(),
+          {'type': 'inject_fault', 'droneId': 'cf1', 'fault': 'temp_sensor'});
+    });
   });
 
   test('hub url normalisation', () {

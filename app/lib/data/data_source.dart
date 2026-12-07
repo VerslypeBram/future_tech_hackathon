@@ -43,7 +43,13 @@ abstract class DroneDataSource {
   }
 
   Future<void> connect();
+
+  /// Sends [cmd]. Throws when there is no connection: a command is never
+  /// queued or dropped silently.
   Future<void> send(Command cmd);
+
+  /// Settings → "Nu opnieuw verbinden". Nothing to do for the mock.
+  Future<void> retryNow() async {}
 
   Future<void> dispose() async {
     await _map.close();
