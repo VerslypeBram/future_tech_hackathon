@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../data/signalr_source.dart';
+import '../state/alert_effects.dart';
 import '../state/providers.dart';
 import 'theme/theme.dart';
 
@@ -80,6 +81,16 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       Text(
                         'Hub: ${SignalRDataSource.hubUrl(_host.text)}',
                         style: AppText.label.copyWith(color: AppColors.inkTertiary),
+                      ),
+                      const SizedBox(height: AppSpace.xl),
+                      Text('MELDINGEN', style: AppText.overline),
+                      const SizedBox(height: AppSpace.sm),
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: Text('Geluid bij kritieke meldingen', style: AppText.title),
+                        subtitle: Text('Alarmgeluid + rood knipperen; uit = alleen knipperen', style: AppText.body),
+                        value: ref.watch(soundEnabledProvider),
+                        onChanged: (v) => ref.read(soundEnabledProvider.notifier).set(v),
                       ),
                       const SizedBox(height: AppSpace.xl),
                       Align(

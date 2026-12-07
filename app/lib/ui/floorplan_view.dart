@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/models.dart';
 import '../state/providers.dart';
+import '../state/selection.dart';
 import 'floorplan_painter.dart';
 
 const _standby = {'PRE_MAPPING', 'MAPPING', 'MAPPING_COMPLETE', 'READY_FOR_EMERGENCY'};
@@ -19,11 +20,15 @@ class FloorplanView extends ConsumerStatefulWidget {
 }
 
 class _FloorplanViewState extends ConsumerState<FloorplanView>
-    with SingleTickerProviderStateMixin {
+    with TickerProviderStateMixin {
   static const _stateInterval = Duration(milliseconds: 100);
 
   late final AnimationController _anim =
       AnimationController(vsync: this, duration: _stateInterval);
+
+  /// 1 s loop for dashes and the selection pulse; only runs while needed.
+  late final AnimationController _loop =
+      AnimationController(vsync: this, duration: const Duration(seconds: 1));
 
   Map<String, DronePose> _from = {};
   Map<String, DronePose> _to = {};
@@ -31,10 +36,28 @@ class _FloorplanViewState extends ConsumerState<FloorplanView>
   @override
   void dispose() {
     _anim.dispose();
+    _loop.dispose();
     super.dispose();
   }
 
+  StateData? _last;
+
+  void _syncLoop() {
+    final s = _last;
+    if (s == null) return;
+    final selected = ref.read(selectedTargetProvider) != null;
+    final needed = !MediaQuery.disableAnimationsOf(context) &&
+        (selected || s.routes.any((r) => r.kind == 'escort' && r.points.length > 1));
+    if (needed && !_loop.isAnimating) {
+      _loop.repeat();
+    } else if (!needed && _loop.isAnimating) {
+      _loop.stop();
+    }
+  }
+
   void _onState(StateData s) {
+    _last = s;
+    _syncLoop();
     _from = {for (final p in _current()) p.id: p};
     _to = {
       for (final d in s.drones)
@@ -69,16 +92,20 @@ class _FloorplanViewState extends ConsumerState<FloorplanView>
 
   @override
   Widget build(BuildContext context) {
+    ref.listen(selectedTargetProvider, (_, _) => _syncLoop());
     ref.listen(stateProvider, (_, next) {
       if (next case AsyncData(:final value)) _onState(value);
     });
 
     final map = ref.watch(mapProvider);
     final state = ref.watch(stateProvider).value;
+    final selected = ref.watch(selectedTargetProvider);
+    final flash = ref.watch(routeFlashProvider);
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
 
     return switch (map) {
       AsyncData(:final value) => AnimatedBuilder(
-          animation: _anim,
+          animation: Listenable.merge([_anim, _loop]),
           builder: (context, _) => CustomPaint(
             size: Size.infinite,
             painter: FloorplanPainter(
@@ -86,6 +113,9 @@ class _FloorplanViewState extends ConsumerState<FloorplanView>
               state: state,
               drones: _current(),
               emergency: state != null && !_standby.contains(state.phase),
+              selectedId: selected,
+              flashDroneId: flash,
+              phase: reduceMotion ? null : _loop.value,
             ),
           ),
         ),

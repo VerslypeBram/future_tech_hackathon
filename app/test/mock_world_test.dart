@@ -168,4 +168,105 @@ void main() {
       expect(w.takeAlerts().map((a) => a.text), ['Kaart goedgekeurd']);
     });
   });
+
+  group('rescue: escorts and routes', () {
+    MockWorld alarmed() => MockWorld()
+      ..skipToReady()
+      ..command(const Command('trigger_alarm'));
+
+    test('a found person is escorted along a route to an exit and ends SAFE', () {
+      final w = alarmed();
+      final seen = <String>{};
+      final alerts = <Alert>[];
+      var sawEscortRoute = false;
+      run(w, 400, until: () {
+        alerts.addAll(w.takeAlerts());
+        final s = w.state;
+        seen.addAll(s.persons.map((p) => '${p.id}:${p.status}'));
+        sawEscortRoute |= s.routes.any((r) => r.kind == 'escort' && r.points.length >= 2);
+        return s.persons.every((p) => p.status == 'SAFE');
+      });
+      expect(seen, containsAll(['p1:TRAPPED', 'p1:ESCORTED', 'p1:SAFE', 'p2:ESCORTED', 'p2:SAFE']));
+      expect(sawEscortRoute, isTrue);
+      final s = w.state;
+      expect(s.routes.where((r) => r.kind == 'escort'), isEmpty, reason: 'route disappears at the exit');
+      expect(alerts.where((a) => a.text.contains('in veiligheid')), hasLength(2));
+      // The escorting drone is back on patrol afterwards.
+      expect(s.drones.where((d) => d.mode == 'ESCORTING_PERSON'), isEmpty);
+    });
+
+    test('escort route is a walkable polyline that ends at an exit', () {
+      final w = alarmed();
+      RoutePath? route;
+      run(w, 400, until: () {
+        route = w.state.routes.where((r) => r.kind == 'escort').firstOrNull;
+        return route != null;
+      });
+      expect(route, isNotNull);
+      final m = w.map;
+      final end = route!.points.last;
+      expect(m.cellAt((end[0] / m.cellSize).floor(), (end[1] / m.cellSize).floor()), CellType.exit);
+      for (final p in route!.points) {
+        final v = m.cellAt((p[0] / m.cellSize).floor(), (p[1] / m.cellSize).floor());
+        expect(v, isNot(CellType.wall));
+      }
+      expect(route!.droneId, isNotNull);
+    });
+
+    test('a firefighter route leads from an exit towards the discovered fire', () {
+      final w = alarmed();
+      RoutePath? route;
+      run(w, 200, until: () {
+        route = w.state.routes.where((r) => r.kind == 'firefighter').firstOrNull;
+        return route != null;
+      });
+      expect(route, isNotNull);
+      final m = w.map;
+      final start = route!.points.first;
+      expect(m.cellAt((start[0] / m.cellSize).floor(), (start[1] / m.cellSize).floor()), CellType.exit);
+      expect(w.state.drones.any((d) => d.id == route!.droneId && d.mode == 'GUIDING_FIREFIGHTERS'), isTrue);
+    });
+
+    test('firefighters enter by an exit that is not on fire, with a route you can see', () {
+      final w = alarmed();
+      RoutePath? route;
+      // After the scripted flare-up at the east end of the corridor.
+      run(w, 300, until: () {
+        route = w.state.routes.where((r) => r.kind == 'firefighter').firstOrNull;
+        return route != null;
+      });
+      expect(route, isNotNull);
+      final m = w.map;
+      final start = route!.points.first;
+      final fires = w.state.hazards.where((h) => h.type == 'fire');
+      for (final f in fires) {
+        final d = ((f.cell[0] + 0.5) * m.cellSize - start[0]).abs() + ((f.cell[1] + 0.5) * m.cellSize - start[1]).abs();
+        expect(d, greaterThan(2.0), reason: 'route starts away from the fire, not at the burning exit');
+      }
+      var length = 0.0;
+      for (var i = 1; i < route!.points.length; i++) {
+        final a = route!.points[i - 1], b = route!.points[i];
+        length += ((a[0] - b[0]).abs() + (a[1] - b[1]).abs());
+      }
+      expect(length, greaterThan(5), reason: 'a real route, not a dot at the exit');
+    });
+
+    test('"Route gewijzigd" (warning, targetId = drone) when the fire changes a route', () {
+      final w = alarmed();
+      final changed = <Alert>[];
+      run(w, 600, until: () {
+        changed.addAll(w.takeAlerts().where((a) => a.text == 'Route gewijzigd'));
+        return changed.isNotEmpty;
+      });
+      expect(changed, isNotEmpty);
+      expect(changed.first.level, 'warning');
+      expect(w.state.drones.map((d) => d.id), contains(changed.first.targetId));
+    });
+
+    test('no routes outside an alarm', () {
+      final w = MockWorld()..skipToReady();
+      run(w, 20);
+      expect(w.state.routes, isEmpty);
+    });
+  });
 }

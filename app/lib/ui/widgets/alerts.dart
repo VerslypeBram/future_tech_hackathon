@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../state/alert_log.dart';
+import '../../state/persons.dart';
+import '../../state/selection.dart';
 import '../theme/theme.dart';
 
 /// (color, icon, level label) per alert level.
@@ -117,11 +119,17 @@ class _EventLogState extends ConsumerState<EventLog> {
       );
     }
     final now = DateTime.now();
+    final persons = ref.watch(personListProvider).map((e) => e.person.id).toSet();
     return ListView.separated(
       padding: widget.padding,
       itemCount: log.length,
       separatorBuilder: (_, _) => const SizedBox(height: AppSpace.sm),
-      itemBuilder: (_, i) => _EventRow(log[i], now),
+      itemBuilder: (_, i) {
+        // "Persoon gevonden…" and other alerts about a person: tap → highlight on the map.
+        final id = log[i].alert.targetId;
+        final onTap = id != null && persons.contains(id) ? () => ref.read(selectedTargetProvider.notifier).toggle(id) : null;
+        return _EventRow(log[i], now, onTap: onTap);
+      },
     );
   }
 }
@@ -129,13 +137,14 @@ class _EventLogState extends ConsumerState<EventLog> {
 class _EventRow extends StatelessWidget {
   final LogEntry entry;
   final DateTime now;
+  final VoidCallback? onTap;
 
-  const _EventRow(this.entry, this.now);
+  const _EventRow(this.entry, this.now, {this.onTap});
 
   @override
   Widget build(BuildContext context) {
     final (color, icon, level) = alertLevelStyle(entry.alert.level);
-    return Container(
+    final row = Container(
       decoration: BoxDecoration(
         color: AppColors.surface,
         borderRadius: AppRadius.card,
@@ -162,6 +171,11 @@ class _EventRow extends StatelessWidget {
           ),
         ],
       ),
+    );
+    if (onTap == null) return row;
+    return Semantics(
+      button: true,
+      child: InkWell(borderRadius: AppRadius.card, onTap: onTap, child: row),
     );
   }
 }

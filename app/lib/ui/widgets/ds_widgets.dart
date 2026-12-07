@@ -225,11 +225,34 @@ class KpiChip extends StatelessWidget {
   final IconData icon;
   final Color color;
 
-  const KpiChip({super.key, required this.value, required this.label, required this.icon, this.color = AppColors.ink});
+  /// Makes the chip a button (the "Vast" chip opens the person list).
+  final VoidCallback? onTap;
+
+  /// Shown as pressed / open (e.g. its panel is open).
+  final bool active;
+
+  const KpiChip({
+    super.key,
+    required this.value,
+    required this.label,
+    required this.icon,
+    this.color = AppColors.ink,
+    this.onTap,
+    this.active = false,
+  });
 
   @override
   Widget build(BuildContext context) {
-    return PointerInterceptor(child: _chip());
+    final chip = _chip();
+    return PointerInterceptor(
+      child: onTap == null
+          ? chip
+          : Semantics(
+              button: true,
+              selected: active,
+              child: GestureDetector(behavior: HitTestBehavior.opaque, onTap: onTap, child: chip),
+            ),
+    );
   }
 
   Widget _chip() {
@@ -249,6 +272,10 @@ class KpiChip extends StatelessWidget {
           Text(value, style: AppText.metric.copyWith(color: color)),
           const SizedBox(width: AppSpace.sm),
           Text(label, style: AppText.label.copyWith(color: AppColors.inkSecondary)),
+          if (onTap != null) ...[
+            const SizedBox(width: AppSpace.xs),
+            Icon(active ? Icons.expand_more : Icons.expand_less, size: 18, color: AppColors.inkTertiary),
+          ],
         ],
       ),
     );

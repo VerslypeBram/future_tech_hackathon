@@ -9,6 +9,7 @@ import '../data/data_source.dart';
 import '../data/mock_source.dart';
 import '../models/models.dart';
 import '../state/providers.dart';
+import '../state/alert_effects.dart';
 import '../state/alert_log.dart';
 import 'floorplan_view.dart';
 import 'labels.dart';
@@ -18,13 +19,15 @@ import 'viewer3d/viewer3d.dart';
 import 'widgets/action_bar.dart';
 import 'widgets/alerts.dart';
 import 'widgets/drone_card.dart';
+import 'widgets/effects.dart';
 import 'widgets/ds_widgets.dart';
 import 'widgets/overview.dart';
+import 'widgets/person_list.dart';
 
 enum _Dim { threeD, twoD }
 
 /// Phone tabs; the tablet side panel uses the last three.
-enum _Tab { map, drones, overview, log }
+enum _Tab { map, drones, persons, overview, log }
 
 const _standbyPhases = {'PRE_MAPPING', 'MAPPING', 'MAPPING_COMPLETE', 'READY_FOR_EMERGENCY'};
 
@@ -60,6 +63,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   _Tab _panelTab = _Tab.drones; // tablet side panel
   int _seenLog = 0; // newest log entry id that was on screen
   bool _wasEmergency = false;
+  bool _personsOpen = false; // emergency: person list floating over the map
 
   void _setFullscreen(bool on) {
     setState(() => _fullscreen = on);
@@ -89,6 +93,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
 
   @override
   Widget build(BuildContext context) {
+    ref.watch(alertEffectsProvider); // sound, flash, toasts for new alerts
     final status = ref.watch(connectionStatusProvider).value;
     final state = ref.watch(stateProvider).value;
     final map = ref.watch(mapProvider).value;
@@ -125,7 +130,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         onFullscreen: () => _setFullscreen(!_fullscreen),
       ),
       overlay: emergency
-          ? _KpiChips(state: state)
+          ? _EmergencyOverlay(
+              state: state,
+              personsOpen: _personsOpen,
+              onTogglePersons: () => setState(() => _personsOpen = !_personsOpen),
+            )
           : _fullscreen
               ? Align(alignment: Alignment.bottomLeft, child: StatusChip(label: phase.label, color: phase.color, icon: phase.icon))
               : null,
@@ -173,16 +182,29 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         children: [
           building,
           _DroneList(drones, padding: inset),
+          PersonList(padding: inset, onSelected: (_) => setState(() => _tab = _Tab.map)),
           OverviewPanel(state: state, map: map, padding: inset),
           EventLog(padding: inset),
         ],
       );
     }
 
-    return Scaffold(
+    // The OS navigation bar is white: paint the bottom inset in the same
+    // color (instead of letting the grey canvas show through as a strip).
+    final bottomInset = MediaQuery.paddingOf(context).bottom;
+
+    final scaffold = Scaffold(
       backgroundColor: emergency ? AppColors.canvasEmergency : AppColors.canvas,
-      body: SafeArea(
-        child: Column(
+      body: AnnotatedRegion<SystemUiOverlayStyle>(
+        value: const SystemUiOverlayStyle(
+          systemNavigationBarColor: AppColors.surface,
+          systemNavigationBarDividerColor: AppColors.surface,
+          systemNavigationBarIconBrightness: Brightness.dark,
+          systemNavigationBarContrastEnforced: false,
+        ),
+        child: SafeArea(
+          bottom: false,
+          child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             AnimatedSwitcher(
@@ -225,9 +247,21 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                   : const SizedBox(width: double.infinity),
             ),
             if (tabs) _BottomTabs(selected: tab, unread: unread, onChanged: (t) => setState(() => _tab = t)),
+            if (bottomInset > 0) PointerInterceptor(child: Container(height: bottomInset, color: AppColors.surface)),
           ],
         ),
+        ),
       ),
+    );
+
+    // Flash and toasts float over everything (and never take taps, except
+    // the toasts themselves).
+    return Stack(
+      children: [
+        scaffold,
+        const Positioned.fill(child: CriticalFlash()),
+        const Positioned.fill(child: ToastHost()),
+      ],
     );
   }
 }
@@ -446,6 +480,7 @@ class _BottomTabs extends StatelessWidget {
     const items = [
       (_Tab.map, Icons.map_outlined, 'Kaart'),
       (_Tab.drones, Icons.flight_outlined, 'Drones'),
+      (_Tab.persons, Icons.person_pin_circle_outlined, 'Personen'),
       (_Tab.overview, Icons.dashboard_outlined, 'Overzicht'),
       (_Tab.log, Icons.list_alt, 'Log'),
     ];
@@ -692,23 +727,58 @@ class _AlarmBarState extends State<_AlarmBar> {
   }
 }
 
-class _KpiChips extends StatelessWidget {
+/// Emergency map overlay: the person list (when opened from the "Vast" chip)
+/// above the floating KPI chips (§7.2).
+class _EmergencyOverlay extends StatelessWidget {
   final StateData state;
+  final bool personsOpen;
+  final VoidCallback onTogglePersons;
 
-  const _KpiChips({required this.state});
+  const _EmergencyOverlay({required this.state, required this.personsOpen, required this.onTogglePersons});
 
   @override
   Widget build(BuildContext context) {
     int count(String status) => state.persons.where((p) => p.discovered && p.status == status).length;
-    return Wrap(
-      spacing: AppSpace.sm,
-      runSpacing: AppSpace.sm,
+    final maxHeight = MediaQuery.sizeOf(context).height * 0.4;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        // Trapped persons always first and critical (§7.2).
-        KpiChip(value: '${count('TRAPPED')}', label: 'Vast', icon: Icons.person_pin_circle_outlined, color: AppColors.critical),
-        KpiChip(value: '${count('ESCORTED')}', label: 'Begeleid', icon: Icons.directions_walk, color: AppColors.primary),
-        KpiChip(value: '${count('SAFE')}', label: 'Veilig', icon: Icons.verified_outlined, color: AppColors.success),
-        KpiChip(value: '${(state.coverage * 100).round()} %', label: 'Gedekt', icon: Icons.layers_outlined),
+        if (personsOpen)
+          Align(
+            alignment: Alignment.centerLeft,
+            child: PointerInterceptor(
+              child: Container(
+                width: HomeScreen.panelWidth,
+                constraints: BoxConstraints(maxHeight: maxHeight),
+                margin: const EdgeInsets.only(bottom: AppSpace.sm),
+                decoration: BoxDecoration(
+                  color: AppColors.canvas,
+                  borderRadius: AppRadius.card,
+                  boxShadow: AppShadow.overlay,
+                ),
+                child: const PersonList(padding: EdgeInsets.all(AppSpace.sm)),
+              ),
+            ),
+          ),
+        Wrap(
+          spacing: AppSpace.sm,
+          runSpacing: AppSpace.sm,
+          children: [
+            // Trapped persons always first and critical (§7.2).
+            KpiChip(
+              value: '${count('TRAPPED')}',
+              label: 'Vast',
+              icon: Icons.person_pin_circle_outlined,
+              color: AppColors.critical,
+              onTap: onTogglePersons,
+              active: personsOpen,
+            ),
+            KpiChip(value: '${count('ESCORTED')}', label: 'Begeleid', icon: Icons.directions_walk, color: AppColors.primary),
+            KpiChip(value: '${count('SAFE')}', label: 'Veilig', icon: Icons.verified_outlined, color: AppColors.success),
+            KpiChip(value: '${(state.coverage * 100).round()} %', label: 'Gedekt', icon: Icons.layers_outlined),
+          ],
+        ),
       ],
     );
   }

@@ -61,7 +61,7 @@ deeper red so the two never get confused on a fire map.
 | `success`    | `#1F9D55` | Online, safe, connected, person SAFE | ● dot + label |
 | `warning`    | `#F2A900` | Low battery, degraded link, unknown area | ▲ icon |
 | `critical`   | `#D92D20` | Fire, trapped person, link lost, alarm | ■ / flame icon, bold label |
-| `info`       | `#2F6FDE` | Neutral notices, firefighter route | ⓘ icon |
+| `info`       | `#2F6FDE` | Neutral notices, escort route | ⓘ icon |
 | `criticalSoft` | `#FDE8E7` | Background of critical banners/rows | — |
 
 ### 2.3 Map layer colors
@@ -72,8 +72,10 @@ deeper red so the two never get confused on a fire map.
 | Walls                  | `#CFCFCF` fill, `#9A9A9A` top edge | Isometric extrusion, light from top-left |
 | Exits                  | `success` | Green door icon + "EXIT" label |
 | Drone                  | `primary` | Square marker with heading tick; leader line to callout card |
-| Escort route           | `primary`, 3 px, animated dashes | Direction of travel |
-| Firefighter route      | `info`, 3 px solid | |
+| Escort route           | `info` (blue), 3 px, animated dashes + arrow head | Direction of travel; white casing |
+| Firefighter route      | `primary` (orange), 3 px solid + arrow head | White casing |
+| Route changed          | same color, 6 px for 3 s | After "Route gewijzigd" |
+| Selected person        | white + `ink` ring, pulsing | Tapped in the person list |
 | Fire                   | `critical` → `#FF8A3D` radial | Pulsing, intensity = radius |
 | Smoke                  | `#6B6B6B` @ 35% | Soft blob, no outline |
 | Heat / gas             | `warning` hatched | |
