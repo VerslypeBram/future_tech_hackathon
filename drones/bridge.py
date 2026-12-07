@@ -1,14 +1,15 @@
 """Drone bridge: connects the simulated swarm to the backend over the /drones WebSocket.
 
 Protocol (see shared/README.md and shared/schemas):
-- drone -> backend: `hello` once per connection, then `telemetry` per drone at 20 Hz.
+- One /drones socket per drone, so the backend's per-socket heartbeat (and cut_link) hits exactly one drone.
+- drone -> backend: `hello` with its own id once per connection, then its `telemetry` at 20 Hz.
 - backend -> drone: `heartbeat` (>= 2 Hz) and `drone_cmd` (takeoff, go_to, land, stop, set_led).
 
 Safety, done here on the drone side so it also works when the link is gone:
-- Failsafe: no heartbeat for 2 s -> the drone lands by itself.
+- Failsafe: no heartbeat on its socket for 2 s -> that drone lands by itself, the others keep flying.
 - Geofence: go_to targets outside the building or above 2.4 m are rejected.
 
-The swarm keeps flying while disconnected; the bridge reconnects with backoff.
+The swarm keeps flying while disconnected; each socket reconnects with its own backoff.
 """
 
 import asyncio
@@ -92,7 +93,7 @@ class DroneBridge:
         self.url = url
         self.swarm = swarm
         self.geofence = geofence
-        self.ws = None
+        self.ws = {d.id: None for d in swarm}  # drone id -> its own socket (None while disconnected)
         self.leds = {d.id: "#000000" for d in swarm}
         self.last_heartbeat = {d.id: -math.inf for d in swarm}
         self._link_lost = {d.id: True for d in swarm}
@@ -100,28 +101,32 @@ class DroneBridge:
     # ------------------------------------------------------------ main loops
 
     async def run(self):
-        sim = asyncio.create_task(self._sim_loop())
+        tasks = [asyncio.create_task(self._sim_loop())]
+        tasks += [asyncio.create_task(self._connect_loop(d.id)) for d in self.swarm]
         try:
-            await self._connect_loop()
+            await asyncio.gather(*tasks)
         finally:
-            sim.cancel()
+            for task in tasks:
+                task.cancel()
 
-    async def _connect_loop(self):
+    async def _connect_loop(self, drone_id):
+        """Keeps the socket of one drone open, with its own reconnect backoff."""
         backoff = 0.5
         while True:
             try:
                 async with websockets.connect(self.url, open_timeout=3) as ws:
-                    log.info("connected to %s", self.url)
+                    log.info("%s: connected to %s", drone_id, self.url)
                     backoff = 0.5
-                    self.ws = ws
-                    await ws.send(json.dumps({"type": "hello", "ids": [d.id for d in self.swarm]}))
+                    await ws.send(json.dumps({"type": "hello", "ids": [drone_id]}))
+                    self.ws[drone_id] = ws
                     async for raw in ws:
-                        self._on_message(raw)
-                log.warning("connection closed by backend")
+                        self._on_message(drone_id, raw)
+                log.warning("%s: connection closed by backend", drone_id)
             except (OSError, asyncio.TimeoutError, websockets.exceptions.WebSocketException) as e:
-                log.warning("no connection to %s (%s), retry in %.1f s", self.url, e or type(e).__name__, backoff)
+                log.warning("%s: no connection to %s (%s), retry in %.1f s",
+                            drone_id, self.url, e or type(e).__name__, backoff)
             finally:
-                self.ws = None
+                self.ws[drone_id] = None
             await asyncio.sleep(backoff)
             backoff = min(backoff * 2, 5.0)
 
@@ -133,13 +138,14 @@ class DroneBridge:
         while True:
             self.swarm.step(dt)
             self._watchdog(loop.time())
-            ws = self.ws
-            if ws is not None:
+            for drone in self.swarm:
+                ws = self.ws[drone.id]
+                if ws is None:
+                    continue
                 try:
-                    for drone in self.swarm:
-                        await ws.send(json.dumps(self.telemetry(drone)))
+                    await ws.send(json.dumps(self.telemetry(drone)))
                 except websockets.exceptions.ConnectionClosed:
-                    pass  # the connect loop handles reconnecting
+                    pass  # that drone's connect loop handles reconnecting
             next_tick += dt
             delay = next_tick - loop.time()
             if delay < -0.5:  # fell far behind (debugger, slow machine): don't try to catch up
@@ -162,7 +168,7 @@ class DroneBridge:
 
     # -------------------------------------------------------------- messages
 
-    def _on_message(self, raw):
+    def _on_message(self, drone_id, raw):
         try:
             msg = json.loads(raw)
         except (TypeError, ValueError):
@@ -170,30 +176,25 @@ class DroneBridge:
             return
         kind = msg.get("type")
         if kind == "heartbeat":
-            self._on_heartbeat(msg)
+            self._on_heartbeat(drone_id)
         elif kind == "drone_cmd":
-            self._on_drone_cmd(msg)
+            self._on_drone_cmd(drone_id, msg)
         else:
             log.debug("ignored message type %r", kind)
 
-    def _on_heartbeat(self, msg):
-        now = asyncio.get_running_loop().time()
-        # The contract heartbeat goes to all drones. An optional "ids" list limits it to some
-        # drones, so the backend can cut the link of one drone (cut_link).
-        ids = msg.get("ids") or self.last_heartbeat.keys()
-        for drone_id in ids:
-            if drone_id in self.last_heartbeat:
-                if self._link_lost[drone_id]:
-                    log.info("%s: heartbeat ok", drone_id)
-                    self._link_lost[drone_id] = False
-                self.last_heartbeat[drone_id] = now
+    def _on_heartbeat(self, drone_id):
+        """A heartbeat on a drone's own socket keeps only that drone alive."""
+        if self._link_lost[drone_id]:
+            log.info("%s: heartbeat ok", drone_id)
+            self._link_lost[drone_id] = False
+        self.last_heartbeat[drone_id] = asyncio.get_running_loop().time()
 
-    def _on_drone_cmd(self, msg):
+    def _on_drone_cmd(self, socket_id, msg):
         drone_id, cmd, args = msg.get("id"), msg.get("cmd"), msg.get("args") or {}
-        drone = self.swarm.drones.get(drone_id)
-        if drone is None:
-            log.warning("drone_cmd for unknown drone %r", drone_id)
+        if drone_id != socket_id:
+            log.warning("%s: ignored drone_cmd for %r on this socket", socket_id, drone_id)
             return
+        drone = self.swarm.drones[drone_id]
         try:
             self.execute(drone, cmd, args)
             log.info("%s: %s %s", drone_id, cmd, args)
