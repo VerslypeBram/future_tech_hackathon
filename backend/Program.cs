@@ -72,6 +72,7 @@ app.MapGet("/", () => "Ignis backend running");
 app.MapBuildingEndpoints();
 app.MapHub<SimulationHub>("/hub");
 app.MapDroneEndpoints();
+if (app.Environment.IsDevelopment()) app.MapDevEndpoints();
 
 app.Run();
 
