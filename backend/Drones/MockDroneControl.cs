@@ -114,6 +114,16 @@ public class MockDroneControl : BackgroundService, IDroneControl, IHeartbeatTarg
         return Task.CompletedTask;
     }
 
+    /// <summary>Current poses of the fake drones (airborne = hovering or flying above 0.5 m). For the autonomy missions and tests.</summary>
+    public IReadOnlyList<Ignis.Backend.Simulation.DronePose> Poses()
+    {
+        lock (_lock)
+            return _drones.Values.OrderBy(m => m.Id, StringComparer.Ordinal)
+                .Select(m => new Ignis.Backend.Simulation.DronePose(
+                    m.Id, m.X, m.Y, m.Z, m.Z > 0.5 && m.Hl is HlState.TakingOff or HlState.Flying, m.Yaw, m.Battery))
+                .ToList();
+    }
+
     // --- Heartbeats ------------------------------------------------------
 
     public Task SendHeartbeatAsync(long t, Func<string, bool> isCut, CancellationToken ct)
