@@ -53,6 +53,9 @@ public class AlarmMission
     /// <summary>All search zones have been flown by every drone.</summary>
     public bool Done => _drones.Count > 0 && _drones.Values.All(d => d.Done);
 
+    /// <summary>The drone has flown all of its zones (or has none / is unknown): it has nothing left to search.</summary>
+    public bool IsFinished(string droneId) => !_drones.TryGetValue(droneId, out var d) || d.Done;
+
     /// <summary>The rooms (zones) assigned to a drone, in search order.</summary>
     public IReadOnlyList<string> ZonesOf(string droneId)
         => _drones.TryGetValue(droneId, out var d) ? d.Rooms : Array.Empty<string>();

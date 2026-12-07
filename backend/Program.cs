@@ -5,6 +5,7 @@ using Ignis.Backend.Hubs;
 using Ignis.Backend.Interfaces;
 using Ignis.Backend.Repositories;
 using Ignis.Backend.Services;
+using Ignis.Backend.Simulation;
 using Ignis.Backend.Workers;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -20,6 +21,8 @@ builder.Services.AddSingleton<ISimulationStateRepository, SimulationStateReposit
 
 // Services (domain logic)
 builder.Services.AddSingleton<IRoutingService, RoutingService>();
+builder.Services.AddSingleton<ScenarioRunner>(sp =>
+    new ScenarioRunner(sp.GetRequiredService<IBuildingRepository>().Get(), sp.GetRequiredService<IDroneControl>()));
 builder.Services.AddSingleton<ICommandService, CommandService>();
 
 // Drone channel (/drones WebSocket, registry, control)
@@ -38,9 +41,8 @@ builder.Services.AddHostedService<SimulationWorker>();
 // `dotnet run -- --mock`: one fake drone flying a loop so viewer/app can connect immediately
 if (args.Contains("--mock"))
 {
-    builder.Services.AddHostedService<MockDroneWorker>();
-
-    // In-process fake drones (cf2, cf3) that obey IDroneControl, no Python needed
+    // In-process fake drones (cf1..cf3, one per dock) that obey IDroneControl, no Python needed.
+    // The full scenario (mapping -> alarm -> escort) runs on them. (MockDroneWorker, the old cf1 loop, is no longer used.)
     builder.Services.AddSingleton<MockDroneControl>();
     builder.Services.AddHostedService(sp => sp.GetRequiredService<MockDroneControl>());
     builder.Services.AddSingleton<IHeartbeatTarget>(sp => sp.GetRequiredService<MockDroneControl>());

@@ -11,7 +11,7 @@ namespace Ignis.Backend.Drones;
 /// </summary>
 public class MockDroneControl : BackgroundService, IDroneControl, IHeartbeatTarget
 {
-    public static readonly string[] DefaultIds = { "cf2", "cf3" };
+    public static readonly string[] DefaultIds = { "cf1", "cf2", "cf3" };
     private const double VerticalSpeed = 0.5; // m/s for takeoff / land
     private static readonly TimeSpan HeartbeatTimeout = TimeSpan.FromSeconds(2);
 

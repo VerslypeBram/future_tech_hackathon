@@ -76,6 +76,23 @@ public class EscortMission
             ? null
             : e.Phase == Phase.Return ? DroneMode.Returning : DroneMode.EscortingPerson;
 
+    /// <summary>Where the drone returns to after a job (default: the first position seen = the dock).</summary>
+    public void SetHome(string droneId, double x, double y, double z) => _home[droneId] = (x, y, z);
+
+    /// <summary>The route still ahead of the person while the drone leads (for state.routes); empty otherwise.</summary>
+    public IReadOnlyList<(double X, double Y)> RouteOf(string droneId)
+    {
+        if (!_byDrone.TryGetValue(droneId, out var e) || e.Phase != Phase.Lead || e.Path.Count == 0) return Array.Empty<(double, double)>();
+        var points = new List<(double X, double Y)> { PointAt(e, e.S) };
+        var acc = 0.0;
+        for (var i = 1; i < e.Path.Count; i++)
+        {
+            acc += Distance(e.Path[i - 1], e.Path[i]);
+            if (acc > e.S + 1e-9) points.Add(e.Path[i]);
+        }
+        return points;
+    }
+
     /// <summary>The person a drone is escorting.</summary>
     public string? PersonOf(string droneId)
         => _byDrone.TryGetValue(droneId, out var e) && e.Phase != Phase.Return ? e.Person.Id : null;
