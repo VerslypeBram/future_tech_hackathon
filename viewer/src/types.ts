@@ -136,7 +136,7 @@ export interface Alert {
 }
 
 export interface Command {
-  type: 'start_mapping' | 'approve_map' | 'trigger_alarm' | 'ignite' | 'land_all' | 'cut_link' | 'reset';
+  type: 'start_mapping' | 'approve_map' | 'trigger_alarm' | 'ignite' | 'extinguish' | 'land_all' | 'cut_link' | 'reset';
   cell?: GridPos;
   droneId?: string;
 }

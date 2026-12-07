@@ -69,6 +69,16 @@ public class Scenario
     }
 
     /// <summary>
+    /// The operator's "extinguish" command: every fire is out, and the heat around it with it. Smoke that is already
+    /// there clears by itself. Door beacons see no burning room any more and fly home.
+    /// </summary>
+    public void Extinguish()
+    {
+        World.ClearHazard(HazardType.Fire);
+        World.ClearHazard(HazardType.Heat);
+    }
+
+    /// <summary>
     /// Restore the initial scenario: phase PRE_MAPPING, no hazards, p1 trapped in room 3 again, and the RNG back at
     /// its seed. Same seed => same course afterwards, every time.
     /// </summary>

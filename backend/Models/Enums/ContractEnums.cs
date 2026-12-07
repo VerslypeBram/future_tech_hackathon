@@ -70,6 +70,7 @@ public enum CommandType
     [JsonStringEnumMemberName("approve_map")] ApproveMap,
     [JsonStringEnumMemberName("trigger_alarm")] TriggerAlarm,
     [JsonStringEnumMemberName("ignite")] Ignite,
+    [JsonStringEnumMemberName("extinguish")] Extinguish,
     [JsonStringEnumMemberName("land_all")] LandAll,
     [JsonStringEnumMemberName("cut_link")] CutLink,
     [JsonStringEnumMemberName("reset")] Reset

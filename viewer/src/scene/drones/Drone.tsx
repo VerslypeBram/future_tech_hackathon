@@ -1,5 +1,5 @@
 // One drone: interpolated pose, Crazyflie model with spinning props, Color LED
-// deck glow, the escort light cone, floor markers per mode and a mode label.
+// deck glow, the light cone (escort, lit door), floor markers per mode and a mode label.
 // Everything updates in useFrame from the interpolation buffer, so the 10 Hz
 // state never re-renders React.
 import { useMemo, useRef } from 'react';
@@ -9,12 +9,12 @@ import * as THREE from 'three';
 import type { Line2 } from 'three-stdlib';
 import type { SimMap } from '../../types';
 import { latestDrone, samplePose, type Pose } from './interp';
-import { AIRBORNE, MODE_STYLE, isLost } from './modes';
+import { AIRBORNE, GUIDING_MOVING_LABEL, MODE_STYLE, isLost } from './modes';
 import { CrazyflieModel, LED_Y, MODEL_TOP, useCrazyflieMaterials, type CrazyflieRig } from './CrazyflieModel';
 import { dockFrames, padCenter } from './dockFrame';
 import { softDot, sweep } from './textures';
 
-const CONE_ANGLE = 0.42; // half angle of the escort light, rad
+const CONE_ANGLE = 0.42; // half angle of the light cone, rad
 const SCAN_R = 1.5; // visual footprint under a mapping drone (the mock scans up to 3 m by line of sight)
 const PROP_RPM = 60; // visual rad/s at full speed (looks right with the blur)
 const FLOOR_Y = 0.02;
@@ -185,9 +185,11 @@ export function Drone({ id, map, scale, phase }: Props) {
       ledLight.current.intensity = ledOn && !lost ? 0.6 : 0;
     }
 
-    // escort light: real spotlight + soft cone + pool on the floor
-    const escorting = d.mode === 'ESCORTING_PERSON' && !lost;
-    s.escort = THREE.MathUtils.damp(s.escort, escorting ? 1 : 0, 3, dt);
+    // light cone: real spotlight + soft cone + pool on the floor. Escorting drones always shine; a guiding drone
+    // only once it hangs in front of the fire door and turns its LED deck on (#23: off while flying there).
+    const doorLit = d.mode === 'GUIDING_FIREFIGHTERS' && !lost && ledOn;
+    const lit = (d.mode === 'ESCORTING_PERSON' && !lost) || doorLit;
+    s.escort = THREE.MathUtils.damp(s.escort, lit ? 1 : 0, 3, dt);
     const h = Math.max(0.05, p.z + tg.position.y + LED_Y * scale);
     const lightColor = d.led.toLowerCase() === '#000000' ? tmpColor.set('#fff6e0') : tmpColor;
     if (spot.current) {
@@ -261,11 +263,12 @@ export function Drone({ id, map, scale, phase }: Props) {
       const bat = Math.round(d.battery * 100);
       const compact = d.mode === 'DOCKED' && !lost;
       const color = lost ? MODE_STYLE.LOST.color : style.color;
-      const text = lost ? MODE_STYLE.LOST.label : style.label;
-      const key = `${compact}|${text}|${color}|${bat}`;
+      const guiding = d.mode === 'GUIDING_FIREFIGHTERS' && !lost;
+      const text = lost ? MODE_STYLE.LOST.label : guiding && !doorLit ? GUIDING_MOVING_LABEL : style.label;
+      const key = `${compact}|${text}|${color}|${bat}|${doorLit}`;
       if (key !== s.labelKey) {
         s.labelKey = key;
-        el.className = `dlabel${compact ? ' compact' : ''}${lost ? ' lost' : ''}${bat <= 25 ? ' low' : ''}`;
+        el.className = `dlabel${compact ? ' compact' : ''}${lost ? ' lost' : ''}${bat <= 25 ? ' low' : ''}${doorLit ? ' lit' : ''}`;
         el.style.setProperty('--c', color);
         el.innerHTML = compact
           ? `<span class="dl-dot"></span><b>${id}</b>`

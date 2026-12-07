@@ -3,7 +3,7 @@
   "$id": "https://github.com/VerslypeBram/future_tech_hackathon/shared/schemas/command.json",
   "title": "command (hub Command, client -> server)",
   "type": "object",
-  "description": "cell only for ignite, droneId only for cut_link",
+  "description": "cell only for ignite, droneId only for cut_link; extinguish puts out every fire",
   "properties": {
     "type": {
       "enum": [
@@ -11,6 +11,7 @@
         "approve_map",
         "trigger_alarm",
         "ignite",
+        "extinguish",
         "land_all",
         "cut_link",
         "reset"

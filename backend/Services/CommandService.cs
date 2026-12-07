@@ -53,6 +53,10 @@ public class CommandService : ICommandService
                 _runner.Ignite(cmd.Cell[0], cmd.Cell[1]); // lands in the world on the next tick
                 return new AlertDto(AlertLevel.Warning, $"Brand gestart op [{cmd.Cell[0]},{cmd.Cell[1]}]");
 
+            case CommandType.Extinguish:
+                _runner.Extinguish(); // lands in the world on the next tick
+                return new AlertDto(AlertLevel.Info, "Brand geblust");
+
             case CommandType.LandAll:
                 Transition(PhaseEvent.LandAll, null);
                 foreach (var info in _registry.GetAll())
