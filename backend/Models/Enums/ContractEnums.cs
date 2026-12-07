@@ -73,6 +73,7 @@ public enum CommandType
     [JsonStringEnumMemberName("land_all")] LandAll,
     [JsonStringEnumMemberName("return_home")] ReturnHome,
     [JsonStringEnumMemberName("resume")] Resume,
+    [JsonStringEnumMemberName("clear_map")] ClearMap,
     [JsonStringEnumMemberName("cut_link")] CutLink,
     [JsonStringEnumMemberName("reset")] Reset
 }

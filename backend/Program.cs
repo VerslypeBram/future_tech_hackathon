@@ -31,7 +31,13 @@ builder.Services.AddSingleton<FloorScanService>(sp =>
         sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<SimulationOptions>>().Value.MapFile));
     return FloorScanService.Load(mapFile, sp.GetRequiredService<IBuildingRepository>().Get(), sp.GetRequiredService<ILogger<FloorScanService>>());
 });
-builder.Services.AddSingleton<ICommandService, CommandService>();
+// database (SQLite): the approved map survives a restart
+builder.Services.AddSingleton<Ignis.Backend.Data.MapStore>(sp => new Ignis.Backend.Data.MapStore(
+    Path.GetFullPath(Path.Combine(sp.GetRequiredService<IWebHostEnvironment>().ContentRootPath,
+        sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<SimulationOptions>>().Value.DatabaseFile)),
+    sp.GetRequiredService<ILogger<Ignis.Backend.Data.MapStore>>()));
+builder.Services.AddSingleton<CommandService>();
+builder.Services.AddSingleton<ICommandService>(sp => sp.GetRequiredService<CommandService>());
 
 // Drone channel (/drones WebSocket, registry, control)
 builder.Services.AddSingleton<IDroneRegistry, DroneRegistry>();
@@ -83,6 +89,9 @@ app.MapBuildingEndpoints();
 app.MapHub<SimulationHub>("/hub");
 app.MapDroneEndpoints();
 if (app.Environment.IsDevelopment()) app.MapDevEndpoints();
+
+// a map approved earlier is still in the database: start ready for an emergency (use "Kaart wissen" to map again)
+app.Services.GetRequiredService<CommandService>().RestoreSavedMap();
 
 app.Run();
 

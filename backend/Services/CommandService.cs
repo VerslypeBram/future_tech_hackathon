@@ -1,3 +1,4 @@
+using Ignis.Backend.Data;
 using Ignis.Backend.DTOs;
 using Ignis.Backend.Interfaces;
 using Ignis.Backend.Models.Entities;
@@ -14,14 +15,20 @@ public class CommandService : ICommandService
     private readonly IDroneControl _drones;
     private readonly ScenarioRunner _runner;
     private readonly ILogger<CommandService> _logger;
+    private readonly MapStore? _store;
+    private readonly FloorScanService? _floors;
 
     public CommandService(
         ISimulationStateRepository state,
         IDroneRegistry registry,
         IDroneControl drones,
         ScenarioRunner runner,
-        ILogger<CommandService> logger)
+        ILogger<CommandService> logger,
+        MapStore? store = null,
+        FloorScanService? floors = null)
     {
+        _store = store;
+        _floors = floors;
         _state = state;
         _registry = registry;
         _drones = drones;
@@ -41,8 +48,11 @@ public class CommandService : ICommandService
                     new AlertDto(AlertLevel.Info, "Mapping gestart"));
 
             case CommandType.ApproveMap:
-                return Transition(PhaseEvent.ApproveMap,
-                    new AlertDto(AlertLevel.Info, "Kaart goedgekeurd"));
+            {
+                var approved = Transition(PhaseEvent.ApproveMap, new AlertDto(AlertLevel.Info, "Kaart goedgekeurd en opgeslagen"));
+                if (_state.Phase == Phase.ReadyForEmergency) SaveMap();
+                return approved;
+            }
 
             case CommandType.TriggerAlarm:
                 return Transition(PhaseEvent.TriggerAlarm,
@@ -92,11 +102,53 @@ public class CommandService : ICommandService
                 _state.Reset();
                 _runner.Reset();
                 _registry.RestoreAllLinks();
-                return new AlertDto(AlertLevel.Info, "Scenario gereset");
+                // with a saved map the building does not need to be mapped again
+                return RestoreSavedMap() is { } saved
+                    ? new AlertDto(AlertLevel.Info, $"Scenario gereset, opgeslagen kaart van {saved.SavedAt.ToLocalTime():dd/MM HH:mm} geladen")
+                    : new AlertDto(AlertLevel.Info, "Scenario gereset");
+
+            case CommandType.ClearMap:
+                _store?.Clear();
+                _state.Reset();
+                _runner.Reset();
+                _registry.RestoreAllLinks();
+                return new AlertDto(AlertLevel.Info, "Opgeslagen kaart gewist: start een nieuwe scan");
 
             default:
                 return null;
         }
+    }
+
+    /// <summary>Keep the approved map (scanned cells per floor) in the database.</summary>
+    private void SaveMap()
+    {
+        if (_store is null) return;
+        SavedMap? map = null;
+        _state.Mutate(w => map = new SavedMap(DateTimeOffset.UtcNow, w.Coverage, w.KnownCells.OrderBy(i => i).ToArray(),
+            w.KnownByFloor.ToDictionary(kv => kv.Key, kv => kv.Value)));
+        _store.Save(map!);
+    }
+
+    /// <summary>
+    /// Load the saved map (at startup and after reset): its cells count as scanned and the phase is READY_FOR_EMERGENCY,
+    /// so the demo can go straight to the fire. Returns null when there is no saved map.
+    /// </summary>
+    public SavedMap? RestoreSavedMap()
+    {
+        if (_store?.Load() is not { } saved) return null;
+        _state.SetPhase(Phase.ReadyForEmergency);
+        _state.Mutate(w =>
+        {
+            w.Coverage = saved.Coverage;
+            w.KnownCells.Clear();
+            foreach (var c in saved.KnownCells) w.KnownCells.Add(c);
+            w.KnownByFloor.Clear();
+            foreach (var (n, cells) in saved.KnownByFloor) w.KnownByFloor[n] = cells;
+        });
+        _runner.Preload(saved.KnownCells);
+        _floors?.Preload(saved.KnownByFloor);
+        _logger.LogInformation("Saved map from {At} loaded", saved.SavedAt);
+        return saved;
     }
 
     /// <summary>Apply a phase event via the phase machine; returns okAlert, or a warning if not allowed now.</summary>
