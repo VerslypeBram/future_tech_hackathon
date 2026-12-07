@@ -135,12 +135,45 @@ class MockWorld {
           d.landInPlace();
         }
         _pendingAlerts.add(const Alert(level: 'critical', text: 'Alle drones landen'));
+      case 'inject_fault':
+        _injectFault(cmd);
       case 'cut_link':
-        for (final d in _drones.where((d) => d.id == cmd.droneId)) {
+        for (final d in _drones.where((d) => d.id == cmd.droneId && !d.out)) {
           d.cutLink();
           _pendingAlerts.add(Alert(level: 'warning', text: 'Verbinding met ${d.id} verbroken', targetId: d.id));
         }
     }
+  }
+
+  static const _knownFaults = {'motor', 'ranger', 'flow', 'temp_sensor', 'battery_drain', 'battery_empty'};
+
+  /// Jury / test command `inject_fault`: breaks a part of one drone. A
+  /// refusal comes back as a `COMMAND_REJECTED` alert, like the backend.
+  void _injectFault(Command cmd) {
+    void reject(String why) => _pendingAlerts.add(
+        Alert(level: 'warning', text: 'Commando geweigerd: $why', targetId: cmd.droneId, code: 'COMMAND_REJECTED'));
+    final d = _drones.where((d) => d.id == cmd.droneId).firstOrNull;
+    if (d == null) return reject('onbekende drone ${cmd.droneId}');
+    final fault = cmd.fault;
+    if (!_knownFaults.contains(fault)) return reject('onbekende fout "$fault"');
+    if (d.mode == 'CRASHED' || d.mode == 'LOST') return reject('${_dn(d.id)} is al uitgevallen');
+    final wasFlying = d.airborne;
+    d.injectFault(fault!);
+    if (wasFlying && d.failed) d.taskLost = true;
+    final part = switch (fault) {
+      'motor' => 'motor uitgevallen',
+      'ranger' => 'afstandssensor kapot',
+      'flow' => 'flowsensor kapot',
+      'temp_sensor' => 'temperatuursensor kapot',
+      _ => 'batterij leeg',
+    };
+    final landing = d.mode == 'EMERGENCY_LANDING';
+    _pendingAlerts.add(Alert(
+      level: landing ? 'critical' : 'warning',
+      text: '${_dn(d.id)}: $part${landing ? ', noodlanding' : ''}',
+      targetId: d.id,
+      code: 'DRONE_FAULT',
+    ));
   }
 
   /// True when the phase is [phase]; otherwise queues the backend's refusal.
@@ -175,7 +208,7 @@ class MockWorld {
 
     _handOverLost();
 
-    if (_phase == 'MAPPING' && _drones.every((d) => d.mode == 'DOCKED' || d.mode == 'LOST')) {
+    if (_phase == 'MAPPING' && _drones.every((d) => d.mode == 'DOCKED' || (d.out && d.mode != 'EMERGENCY_LANDING'))) {
       _setPhase('MAPPING_COMPLETE');
       _pendingAlerts.add(const Alert(level: 'info', text: 'Mapping voltooid: kaart klaar voor goedkeuring'));
     }
@@ -229,19 +262,23 @@ class MockWorld {
   /// escort or guide task is picked up again by [_rescue]. Retried every
   /// tick until a drone is free.
   void _handOverLost() {
-    for (final lost in _drones.where((d) => d.mode == 'LOST' && !_lostHandled.contains(d.id))) {
+    // A drone that failed in flight (fault, crash) hands over like a lost one.
+    for (final lost in _drones.where((d) => (d.mode == 'LOST' || (d.failed && d.taskLost)) && !_lostHandled.contains(d.id))) {
+      final isLost = lost.mode == 'LOST';
+      final what = isLost ? 'verloren' : 'uitgevallen';
+      final code = isLost ? 'DRONE_LOST' : 'DRONE_FAULT';
       final free = _drones.where((d) => d.linkOk && d.airborne && (d.mode == 'SCANNING' || d.mode == 'MAPPING')).toList();
       if (free.isEmpty) {
         if (_phase == 'LANDING_ALL' || !_drones.any((d) => d.linkOk && d.airborne)) {
           _lostHandled.add(lost.id);
-          _pendingAlerts.add(Alert(level: 'warning', text: 'Drone ${lost.id} verloren', targetId: lost.id));
+          _pendingAlerts.add(Alert(level: 'warning', text: 'Drone ${lost.id} $what', targetId: lost.id, code: code));
         }
         continue;
       }
       final taker = free.reduce((a, b) => _d2(a, [lost.x, lost.y]) <= _d2(b, [lost.x, lost.y]) ? a : b);
       if (_phase == 'MAPPING' || _phase == 'ALARM') taker.takeOver(lost, mapping: _phase == 'MAPPING');
       _lostHandled.add(lost.id);
-      _pendingAlerts.add(Alert(level: 'warning', text: 'Drone ${lost.id} verloren, ${taker.id} neemt over', targetId: lost.id));
+      _pendingAlerts.add(Alert(level: 'warning', text: 'Drone ${lost.id} $what, ${taker.id} neemt over', targetId: lost.id, code: code));
     }
   }
 
@@ -255,6 +292,7 @@ class MockWorld {
     _escorts.clear();
     _guide = null;
     _lostHandled.clear();
+    _noExit.clear();
     _flared = false;
     _pendingAlerts.clear();
     _cloud.clear();
@@ -528,6 +566,11 @@ class MockWorld {
     return worst;
   }
 
+  /// Persons that will not follow an escort (demo / tests): they become
+  /// `UNRESPONSIVE` once a drone reaches them.
+  final Set<String> unresponsive = {};
+  final Set<String> _noExit = {};
+
   void _rescue(double dt) {
     // A drone that lost its link / was sent home releases its task.
     _escorts.removeWhere((e) {
@@ -573,14 +616,31 @@ class MockWorld {
     for (final e in _escorts.toList()) {
       if (e.approaching) {
         if (!e.drone.idle) continue;
+        if (unresponsive.contains(e.person.id)) {
+          // Found, but does not follow the drone: waits for the firefighters.
+          e.person.status = 'UNRESPONSIVE';
+          e.drone.resumePatrol();
+          _escorts.remove(e);
+          _pendingAlerts.add(Alert(level: 'warning', text: 'Persoon ${e.person.id} reageert niet', targetId: e.person.id));
+          continue;
+        }
         final wp = _planToExit(e.person.x, e.person.y);
         if (wp == null) {
           e.person.status = 'TRAPPED';
           e.person.discoveredAt = _phaseTime;
           e.drone.resumePatrol();
           _escorts.remove(e);
+          if (_noExit.add(e.person.id)) {
+            _pendingAlerts.add(Alert(
+              level: 'critical',
+              text: 'Geen veilige uitgang voor persoon ${e.person.id}',
+              targetId: e.person.id,
+              code: 'NO_SAFE_EXIT',
+            ));
+          }
           continue;
         }
+        _noExit.remove(e.person.id);
         e.approaching = false;
         if (!_flared) {
           // Scripted beat for the demo: the fire breaks out across the east
@@ -886,6 +946,15 @@ class _MockDrone {
   double yaw = 90;
   double battery = 0.95;
   bool linkOk = true;
+
+  /// Broken parts (contract `faults`), e.g. `motor_m2`, `temp_sensor`.
+  final List<String> faults = [];
+
+  /// A motor failure in flight ends in a crash instead of a soft landing.
+  bool _crashOnLanding = false;
+
+  /// The drone failed while flying: its task goes to a neighbour.
+  bool taskLost = false;
   double _noLink = 0; // seconds since the link was cut
   bool _patrol = false;
   double rangerTimer = 0;
@@ -894,6 +963,47 @@ class _MockDrone {
   _MockDrone(this.id, this.dock, this.path);
 
   bool get airborne => mode != 'DOCKED' && mode != 'LANDED' && z > 0.3;
+
+  /// Fault, emergency landing or crash: out of the mission.
+  bool get failed => mode == 'FAULT' || mode == 'CRASHED' || mode == 'EMERGENCY_LANDING';
+
+  /// Failed or lost: takes no more tasks.
+  bool get out => failed || mode == 'LOST';
+
+  /// Breaks a part. Flying: a soft emergency landing (a motor failure ends
+  /// in a crash); on the ground: `FAULT`. A broken temperature sensor does
+  /// not stop the flight, and a draining battery sends the drone home.
+  void injectFault(String fault) {
+    final onGround = !airborne;
+    final part = switch (fault) {
+      'motor' => 'motor_m2',
+      'ranger' => 'ranger_front',
+      'flow' => 'flow',
+      'temp_sensor' => 'temp_sensor',
+      _ => 'battery',
+    };
+    if (!faults.contains(part)) faults.add(part);
+    switch (fault) {
+      case 'temp_sensor':
+        return;
+      case 'battery_drain':
+        battery = min(battery, 0.18);
+        returnHome();
+        return;
+      case 'battery_empty':
+        battery = 0;
+      case 'motor':
+        _crashOnLanding = !onGround;
+    }
+    _patrol = false;
+    _queue.clear();
+    if (onGround) {
+      mode = 'FAULT';
+    } else {
+      mode = 'EMERGENCY_LANDING';
+      _queue.add([x, y, 0]);
+    }
+  }
 
   void launch({required bool mapping}) {
     if (mode != 'DOCKED' || !linkOk) return;
@@ -945,7 +1055,7 @@ class _MockDrone {
   }
 
   void returnHome() {
-    if (mode == 'DOCKED' || mode == 'LANDED' || !linkOk) return;
+    if (mode == 'DOCKED' || mode == 'LANDED' || failed || !linkOk) return;
     mode = 'RETURNING';
     _patrol = false;
     _queue
@@ -957,7 +1067,7 @@ class _MockDrone {
 
   /// Straight down, no go_to first (backend `LandAllMission`).
   void landInPlace() {
-    if (mode == 'DOCKED' || mode == 'LANDED' || mode == 'LOST' || !linkOk) return;
+    if (mode == 'DOCKED' || mode == 'LANDED' || out || !linkOk) return;
     mode = 'LANDING';
     _patrol = false;
     _queue
@@ -988,11 +1098,11 @@ class _MockDrone {
       _noLink += dt;
       if (_noLink >= lostAfter && mode != 'LOST') mode = 'LOST';
     }
-    if (mode == 'DOCKED' || mode == 'LANDED') {
+    if (mode == 'DOCKED' || mode == 'LANDED' || mode == 'FAULT' || mode == 'CRASHED') {
       if (mode == 'DOCKED') battery = min(1.0, battery + 0.002 * dt);
       return;
     }
-    battery = max(0.0, battery - 0.004 * dt);
+    if (!faults.contains('battery')) battery = max(0.0, battery - 0.004 * dt);
 
     var budget = MockWorld.speed * dt;
     while (budget > 0 && _queue.isNotEmpty) {
@@ -1025,6 +1135,8 @@ class _MockDrone {
           yaw = 90;
         case 'LANDING':
           mode = 'LANDED';
+        case 'EMERGENCY_LANDING':
+          mode = _crashOnLanding ? 'CRASHED' : 'FAULT';
         case 'ESCORTING_PERSON' || 'GUIDING_FIREFIGHTERS':
           break; // the world drives / the drone hovers
         case _ when _patrol:
@@ -1049,8 +1161,11 @@ class _MockDrone {
           'SCANNING' => '#ff3030',
           'RETURNING' => '#ffaa00',
           'LAUNCHING' => '#ffffff',
+          'FAULT' || 'EMERGENCY_LANDING' || 'CRASHED' => '#ff0000',
           _ => '#000000',
         },
-        sensors: sensors,
+        sensors: faults.contains('temp_sensor') ? Sensors(tempC: null, coPpm: sensors.coPpm) : sensors,
+        faults: List.of(faults),
+        lastSeenMs: linkOk ? 0 : (_noLink * 1000).round(),
       );
 }
