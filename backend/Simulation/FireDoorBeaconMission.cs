@@ -104,7 +104,7 @@ public class FireDoorBeaconMission
             if (stillNeeded && !gone && !claimed) continue;
 
             _byDrone.Remove(id);
-            if (gone) { alerts.Add(new AlertDto(AlertLevel.Warning, $"Drone {id} verloren, deur van {hover.Slot.RoomName} is weer onbemand", id)); continue; }
+            if (gone) continue; // the lost-drone warning comes from the BatteryMonitor; another free drone takes the door below
             await _control.SetLedAsync(id, _opt.OffLed, ct);
             if (!claimed) _returning[id] = new Queue<(double X, double Y)>(); // door no longer needed: fly home
         }

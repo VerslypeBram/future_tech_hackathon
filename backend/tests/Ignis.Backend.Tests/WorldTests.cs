@@ -73,4 +73,28 @@ public class WorldTests
     {
         Assert.Equal(Phase.PreMapping, NewWorld().Phase);
     }
+
+    [Fact]
+    public void Outside_cells_are_solid_and_not_part_of_the_mappable_building()
+    {
+        // 5 5 5 5 5
+        // 5 1 1 1 5
+        // 5 1 0 1 5
+        // 5 1 1 1 5
+        // 5 5 5 5 5   (5 = outside the building)
+        var cells = new[]
+        {
+            5, 5, 5, 5, 5,
+            5, 1, 1, 1, 5,
+            5, 1, 0, 1, 5,
+            5, 1, 1, 1, 5,
+            5, 5, 5, 5, 5
+        };
+        var w = new World(new MapDto(5, 5, 0.5, cells, new List<RoomDto>(), new List<int[]>(), new List<DockDto>()));
+
+        Assert.False(w.IsOpen(0, 0));
+        Assert.False(w.IsWalkable(0, 0));
+        Assert.True(w.IsOpen(2, 2));
+        Assert.Equal(5, w.MappableCount); // the floor cell and the 4 walls next to it, none of the outside
+    }
 }

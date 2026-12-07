@@ -31,6 +31,21 @@ public record RunnerOutput(
 /// </summary>
 public class ScenarioRunner
 {
+    /// <summary>Demo speed of the simulated drones (m/s); the real building is 60 m wide, so a Crazyflie-realistic 1 m/s would take too long for the jury.</summary>
+    public const double DroneSpeed = 3.0;
+
+    /// <summary>
+    /// "Mapped" for the demo. On the real floor plan ~3 % (glass facade, wall backs) cannot be seen from the floor, so 99 % is
+    /// out of reach (the gap filling gets to ~97 % in 7 minutes); 95 % is reached in about half the time.
+    /// </summary>
+    public const double MappingTargetCoverage = 0.95;
+
+    /// <summary>
+    /// The real building has ~5000 floor cells (the default fire speed was tuned for a 40 x 24 test map): with the default the whole
+    /// floor burned within ~3 minutes and every exit was cut off. A slower fire keeps the 3-minute pitch watchable.
+    /// </summary>
+    public static readonly HazardOptions DemoHazards = new() { FireIntervalSeconds = 8.0 };
+
     private readonly MapDto _map;
     private readonly IDroneControl _control;
     private readonly int _seed;
@@ -75,7 +90,7 @@ public class ScenarioRunner
     {
         try
         {
-            _scenario = new Scenario(_map, _seed);
+            _scenario = new Scenario(_map, _seed, DemoHazards);
             Error = null;
         }
         catch (Exception ex)
@@ -116,14 +131,15 @@ public class ScenarioRunner
                 case Phase.Mapping:
                     if (_mapping is null && poses.Count > 0)
                     {
-                        _mapping = new MappingMission(world, _control);
+                        _mapping = new MappingMission(world, _control, new MappingMissionOptions { SpeedMetersPerSecond = DroneSpeed, LaneSpacingMeters = 3.0, CompleteCoverage = MappingTargetCoverage });
                         _mapping.Start(poses);
                     }
                     if (_mapping is not null)
                     {
                         _scanner.Scan(world, poses);
                         await _mapping.TickAsync(poses, ct);
-                        if (_mapping.IsComplete && !_mappingReported) { _mappingReported = true; mappingComplete = true; }
+                        // LanesDone: lanes and gap filling are exhausted, the rest is not visible (e.g. glass facade)
+                        if ((_mapping.IsComplete || _mapping.LanesDone) && !_mappingReported) { _mappingReported = true; mappingComplete = true; }
                     }
                     break;
 
@@ -154,7 +170,7 @@ public class ScenarioRunner
         if (_alarm is null && poses.Count > 0)
         {
             scenario.StartFire();
-            _alarm = new AlarmMission(world, _map, _control);
+            _alarm = new AlarmMission(world, _map, _control, new AlarmMissionOptions { SpeedMetersPerSecond = DroneSpeed });
             _escort = new EscortMission(world, _control);
             _battery = new BatteryMonitor(_escort, _alarm);
             _beacon = new FireDoorBeaconMission(world, _map, _control, isAvailable: FireDoorBeaconMission.WhenIdle(_alarm, _escort));

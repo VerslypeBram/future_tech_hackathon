@@ -7,5 +7,7 @@ public enum CellType
     Wall = 1,
     Door = 2,
     Window = 3,
-    Exit = 4
+    Exit = 4,
+    /// <summary>Outside the building (the floor plan is not a rectangle): not walkable, not rendered. The simulation treats it as solid.</summary>
+    Outside = 5
 }
