@@ -29,7 +29,12 @@ class SignalRDataSource extends DroneDataSource {
     _hub.on('ScanPoints', (args) => _first(args, (j) => emitScan(ScanBatch.fromJson(j))));
 
     _hub.onreconnecting(({error}) => emitStatus(ConnectionStatus.connecting));
-    _hub.onreconnected(({connectionId}) => emitStatus(ConnectionStatus.connected));
+    // The hub sends `Map` again on every (re)connect, so the replay stream
+    // refreshes the floorplan by itself; `State` follows at 10 Hz.
+    _hub.onreconnected(({connectionId}) {
+      emitStatus(ConnectionStatus.connected);
+      emitAlert(const Alert(level: 'info', text: 'Verbinding hersteld'));
+    });
     _hub.onclose(({error}) {
       emitStatus(ConnectionStatus.disconnected);
       _scheduleRetry();
@@ -75,8 +80,24 @@ class SignalRDataSource extends DroneDataSource {
 
   @override
   Future<void> send(Command cmd) async {
-    if (_hub.state != HubConnectionState.Connected) return;
+    if (_hub.state != HubConnectionState.Connected) {
+      throw StateError('Niet verbonden met de backend');
+    }
     await _hub.invoke('Command', args: [cmd.toJson()]);
+  }
+
+  @override
+  Future<void> retryNow() async {
+    if (_disposed) return;
+    _retry?.cancel();
+    if (_hub.state == HubConnectionState.Connected) return;
+    if (_hub.state != HubConnectionState.Disconnected) {
+      // Stuck in automatic reconnect: drop it and start over.
+      try {
+        await _hub.stop();
+      } catch (_) {}
+    }
+    await connect();
   }
 
   @override
