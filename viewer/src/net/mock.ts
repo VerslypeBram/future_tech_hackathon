@@ -7,6 +7,7 @@
 // drone, `reset` restarts. The scenario restarts by itself when it is done.
 import mapJson from '../../../shared/map.json';
 import { cellOf, planPath, roomPoint } from './planner';
+import { MockHazards } from './mockHazards';
 import { CELL, type Alert, type Command, type Drone, type DroneMode, type Hazard, type Person, type Phase, type Route, type SimMap, type SimState } from '../types';
 
 export interface Handlers {
@@ -23,6 +24,8 @@ const SPEED = 1.0; // m/s while mapping
 const CLIMB = 0.5; // m/s vertical
 const TICK_MS = 100; // 10 Hz
 const FIRE_AT_S = 15;
+const SMOKE_IN_ATRIUM_S = FIRE_AT_S + 8;
+const GAS_AT_S = 25;
 const ESCORT_SPEED = 0.6; // walking pace
 const LED = { off: '#000000', map: '#00aaff', scan: '#ff4400', escort: '#22c55e', guide: '#8b5cf6', window: '#14b8a6' };
 
@@ -200,6 +203,7 @@ interface Scenario {
   fireCell: [number, number];
   fireRoomName: string;
   smokeCell: [number, number] | null;
+  gasCell: [number, number] | null;
   person: { start: P2; foundAt: number; escortT0: number; escortT1: number; path: Vec3[]; exit: P2 };
   guide: { t0: number; t1: number; path: P2[] } | null;
   lowBatteryAt: number;
@@ -209,7 +213,9 @@ interface Scenario {
 function buildScenario(map: SimMap): Scenario {
   const tours = buildTours(map);
   const docks = map.docks.slice(0, 3);
-  const fireRoom = map.rooms.filter((r) => r.id.startsWith('room')).sort((a, b) => b.cells.length - a.cells.length)[0];
+  const bigRooms = map.rooms.filter((r) => r.id.startsWith('room')).sort((a, b) => b.cells.length - a.cells.length);
+  const fireRoom = bigRooms[0];
+  const gasPt = bigRooms[1] ? roomPoint(map, bigRooms[1]) : null;
   const firePt: P2 = (fireRoom && roomPoint(map, fireRoom)) || [map.width * map.cellSize / 2, map.height * map.cellSize / 2];
   const fireCell = cellOf(map, firePt[0], firePt[1]);
   const pc = fireRoom?.cells.find((c, i, all) => i >= Math.floor(all.length * 0.15) && map.cells[c[1] * map.width + c[0]] === CELL.FLOOR) ?? fireCell;
@@ -274,6 +280,7 @@ function buildScenario(map: SimMap): Scenario {
     fireCell,
     fireRoomName: fireRoom?.name ?? 'het gebouw',
     smokeCell: atriumPt ? cellOf(map, atriumPt[0], atriumPt[1]) : null,
+    gasCell: gasPt ? cellOf(map, gasPt[0], gasPt[1]) : null,
     person: { start: personPt, foundAt, escortT0, escortT1, path: escortPath, exit },
     guide: { t0: guideT0, t1: guideT1, path: guidePath },
     lowBatteryAt,
@@ -289,7 +296,8 @@ export function startMock(h: Handlers): { stop: () => void; send: (cmd: Command)
   const ids = sc.scripts.map((_, i) => `cf${i + 1}`);
   const floorCells = map.cells.reduce((n, c) => (c === CELL.WALL || c === CELL.OUTSIDE ? n : n + 1), 0);
   const known = new Set<number>();
-  const extraFires: Hazard[] = [];
+  const hz = new MockHazards(map);
+  let lastT = 0;
   /** drones whose link was cut: frozen pose at that time */
   const lost = new Map<string, { p: Vec3; yaw: number }>();
   /** land_all: time it was sent, and each flying drone's pose at that moment */
@@ -308,7 +316,8 @@ export function startMock(h: Handlers): { stop: () => void; send: (cmd: Command)
   };
 
   const restart = () => {
-    extraFires.length = 0;
+    hz.reset();
+    lastT = 0;
     known.clear();
     lost.clear();
     landAll = null;
@@ -372,12 +381,16 @@ export function startMock(h: Handlers): { stop: () => void; send: (cmd: Command)
           if (x >= 0 && y >= 0 && x < map.width && y < map.height) known.add(y * map.width + x);
     }
 
-    const hazards: Hazard[] = [...extraFires];
+    // the scripted fire, smoke drifting into the atrium and a gas leak; the grid sim does the rest
+    const dt = Math.min(0.5, Math.max(0, t - lastT));
+    if (lastT <= FIRE_AT_S && t > FIRE_AT_S) hz.ignite(sc.fireCell, 0.5);
+    if (lastT <= SMOKE_IN_ATRIUM_S && t > SMOKE_IN_ATRIUM_S && sc.smokeCell) hz.smokeSources.push({ cell: sc.smokeCell, rate: 0.6 });
+    if (lastT <= GAS_AT_S && t > GAS_AT_S && sc.gasCell) hz.gasSources.push({ cell: sc.gasCell, rate: 0.5 });
+    lastT = t;
+    hz.advance(dt);
+    hz.detect(drones);
+    const hazards: Hazard[] = hz.hazards();
     if (t > FIRE_AT_S) {
-      hazards.push({ cell: sc.fireCell, type: 'fire', intensity: Math.min(1, (t - FIRE_AT_S) / 20), discovered: t > FIRE_AT_S + 5 });
-      if (sc.smokeCell && t > FIRE_AT_S + 8) {
-        hazards.push({ cell: sc.smokeCell, type: 'smoke', intensity: Math.min(1, (t - FIRE_AT_S - 8) / 15), discovered: true });
-      }
       once('fire', { level: 'critical', text: `Brand gedetecteerd in ${sc.fireRoomName}` });
     }
     const person = personAt(t);
@@ -413,7 +426,7 @@ export function startMock(h: Handlers): { stop: () => void; send: (cmd: Command)
   const send = (cmd: Command) => {
     const t = (performance.now() - t0) / 1000;
     if (cmd.type === 'ignite' && cmd.cell) {
-      extraFires.push({ cell: cmd.cell, type: 'fire', intensity: 0.8, discovered: true });
+      hz.ignite(cmd.cell, 0.8);
     } else if (cmd.type === 'cut_link' && cmd.droneId) {
       const i = ids.indexOf(cmd.droneId);
       if (i >= 0 && !lost.has(cmd.droneId)) {
@@ -435,7 +448,7 @@ export function startMock(h: Handlers): { stop: () => void; send: (cmd: Command)
     } else if (cmd.type === 'reset') {
       restart();
     }
-    h.onAlert({ level: 'info', text: `Mock command: ${cmd.type}` });
+    if (cmd.type !== 'ignite') h.onAlert({ level: 'info', text: `Mock command: ${cmd.type}` });
   };
 
   return { stop: () => clearInterval(timer), send };

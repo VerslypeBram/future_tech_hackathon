@@ -76,3 +76,27 @@ export function roomPoint(map: SimMap, room: Room): P2 | null {
   const best = free.reduce((a, c) => (score(c) < score(a) ? c : a));
   return [(best[0] + 0.5) * map.cellSize, (best[1] + 0.5) * map.cellSize];
 }
+
+/**
+ * `n` connected walkable cells grown from the middle of the largest room, for the
+ * "50 branden" stress test (sent as `ignite` commands, so it works live too).
+ */
+export function fireCluster(map: SimMap, n: number): P2[] {
+  const room = map.rooms.filter((r) => r.id.startsWith('room')).sort((a, b) => b.cells.length - a.cells.length)[0];
+  const p = room ? roomPoint(map, room) : null;
+  const start: P2 = p ? cellOf(map, p[0], p[1]) : [Math.floor(map.width / 2), Math.floor(map.height / 2)];
+  const out: P2[] = [];
+  const seen = new Set<number>([start[1] * map.width + start[0]]);
+  const queue: P2[] = [start];
+  while (queue.length && out.length < n) {
+    const [x, y] = queue.shift()!;
+    if (map.cells[y * map.width + x] === CELL.FLOOR) out.push([x, y]);
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const nx = x + dx, ny = y + dy, k = ny * map.width + nx;
+      if (nx < 0 || ny < 0 || nx >= map.width || ny >= map.height || seen.has(k) || !walkable(map.cells[k])) continue;
+      seen.add(k);
+      queue.push([nx, ny]);
+    }
+  }
+  return out;
+}

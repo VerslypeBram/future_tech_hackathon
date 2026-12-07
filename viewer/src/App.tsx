@@ -1,13 +1,18 @@
-import { useEffect, useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Canvas, useThree } from '@react-three/fiber';
-import { OrbitControls, Stats } from '@react-three/drei';
-import { useControls } from 'leva';
+import { OrbitControls, PerformanceMonitor, Stats } from '@react-three/drei';
+import { button, useControls } from 'leva';
 import { useSimStore } from './store';
-import { connect } from './net/connection';
+import { connect, sendCommand } from './net/connection';
 import { Building } from './scene/Building';
 import { Drones } from './scene/Drones';
 import { Docks } from './scene/drones/Docks';
 import { Hazards } from './scene/Hazards';
+import { Persons } from './scene/Persons';
+import { Effects, Lighting } from './scene/Lighting';
+import { riseMask } from './scene/hazards/rise';
+import { FIRE_QUALITY, type FireQuality } from './scene/hazards/Fire';
+import { fireCluster } from './net/planner';
 import { Hud } from './ui/Hud';
 import { FLOORS, FLOOR_H, floorLabel } from './building';
 import type { SimMap } from './types';
@@ -51,6 +56,24 @@ export default function App() {
   const { droneScale } = useControls('Drones', {
     droneScale: { value: 4, min: 1, max: 6, step: 0.5, label: 'schaal (1 = echt)' },
   });
+  const fx = useControls('Effecten', {
+    bloom: { value: true, label: 'bloom' },
+    smoke: { value: true, label: 'rook' },
+    heat: { value: true, label: 'hitte/gas' },
+    fireQuality: { value: 'midden' as FireQuality, options: Object.keys(FIRE_QUALITY) as FireQuality[], label: 'vuur' },
+    fireLights: { value: true, label: 'vuurlicht' },
+    dimOnAlarm: { value: true, label: 'donker bij alarm' },
+    lowPower: { value: false, label: 'zwakke laptop' },
+  });
+  useControls('Test', {
+    '50 branden': button(() => {
+      const m = useSimStore.getState().map;
+      if (m) for (const cell of fireCluster(m, 50)) sendCommand({ type: 'ignite', cell });
+    }),
+  });
+  // drops to dpr 1 by itself when fps falls under ~45, 'zwakke laptop' pins it there
+  const [autoDpr, setAutoDpr] = useState(1.5);
+  const dpr = fx.lowPower ? 1 : autoDpr;
   // knownCells only grows, so its length is enough to know when to rebuild the set
   const known = useMemo(
     () => (scannedOnly ? new Set(useSimStore.getState().state?.knownCells ?? []) : null),
@@ -67,21 +90,19 @@ export default function App() {
   const w = map ? map.width * map.cellSize : 20;
   const h = map ? map.height * map.cellSize : 12;
   const center: [number, number, number] = [w / 2, 0, -h / 2];
+  // smoke climbs through the atrium voids of the floors above the live floor
+  const rise = useMemo(() => (map ? riseMask(map, FLOORS) : null), [map]);
+  const showAll = floor === 'all';
 
   return (
     <>
       <Canvas
-        dpr={[1, 1.5]}
+        dpr={dpr}
         shadows
         camera={{ position: [w / 2, Math.max(w, h) * 0.9, h * 0.6], fov: 50, near: 0.1, far: 500 }}
       >
-        <color attach="background" args={['#eef2f6']} />
-        <fog attach="fog" args={['#eef2f6', 80, 200]} />
-        <ambientLight intensity={0.35} />
-        <hemisphereLight args={['#ffffff', '#b9b4a8', 0.9]} />
-        <directionalLight position={[w * 0.2, 30, h * 0.4]} intensity={1.1} castShadow shadow-mapSize={[2048, 2048]} shadow-bias={-0.0005} shadow-normalBias={0.03}>
-          <orthographicCamera attach="shadow-camera" args={[-75, 75, 75, -75, 0.5, 150]} />
-        </directionalLight>
+        <PerformanceMonitor bounds={() => [45, 58]} flipflops={4} onDecline={() => setAutoDpr(1)} onIncline={() => setAutoDpr(1.5)} onFallback={() => setAutoDpr(1)} />
+        <Lighting w={w} h={h} shadows={!fx.lowPower} dimOnAlarm={fx.dimOnAlarm} />
 
         {floors.map((m) => {
           const f = m.floor ?? 0;
@@ -96,7 +117,9 @@ export default function App() {
         })}
         {map && (floor === 'all' || String(liveFloor) === floor) && (
           <group position={floorPos(map)}>
-            <Hazards map={map} />
+            {/* live: firefighter view, only what the drones found; mock: the simulated truth */}
+            <Hazards map={map} discoveredOnly={scannedOnly} rise={showAll ? rise : null} settings={fx} />
+            <Persons discoveredOnly={scannedOnly} />
             <Drones map={map} scale={droneScale} />
           </group>
         )}
@@ -104,6 +127,7 @@ export default function App() {
         <CameraRig w={w} h={h} />
         <OrbitControls target={center} makeDefault maxPolarAngle={Math.PI / 2.05} />
         {showStats && <Stats />}
+        {fx.bloom && <Effects multisampling={fx.lowPower ? 0 : 4} />}
       </Canvas>
       <Hud />
     </>
