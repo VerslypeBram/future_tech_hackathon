@@ -27,7 +27,7 @@ public record RunnerOutput(
 /// MAPPING: mapping lanes + coverage (then asks for MAPPING_COMPLETE);
 /// ALARM: fire/smoke/heat/gas spread, detection + alerts, search zones, escorts, battery/lost hand-over, door beacons.
 /// It only talks to <see cref="IDroneControl"/>, so it works with the mock drones and with real drones alike.
-/// Thread-safe for the commands <see cref="Ignite"/> and <see cref="Reset"/> (applied at the start of the next step).
+/// Thread-safe for the commands <see cref="Ignite"/>, <see cref="Extinguish"/> and <see cref="Reset"/> (applied at the start of the next step).
 /// </summary>
 public class ScenarioRunner
 {
@@ -52,6 +52,7 @@ public class ScenarioRunner
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly ConcurrentQueue<(int Cx, int Cy)> _ignites = new();
     private volatile bool _resetRequested;
+    private volatile bool _extinguishRequested;
 
     private readonly Dictionary<string, (double X, double Y, double Z)> _homes = new();
     private readonly SensorModel _sensors = new();
@@ -82,6 +83,9 @@ public class ScenarioRunner
 
     /// <summary>Live ignition from the operator ("ignite" command).</summary>
     public void Ignite(int cx, int cy) => _ignites.Enqueue((cx, cy));
+
+    /// <summary>Put every fire out (the "extinguish" command), applied at the start of the next step.</summary>
+    public void Extinguish() => _extinguishRequested = true;
 
     /// <summary>Back to the start (the "reset" command).</summary>
     public void Reset() => _resetRequested = true;
@@ -121,6 +125,7 @@ public class ScenarioRunner
 
             var world = _scenario.World;
             while (_ignites.TryDequeue(out var c)) _scenario.Ignite(c.Cx, c.Cy);
+            if (_extinguishRequested) { _extinguishRequested = false; _scenario.Extinguish(); }
 
             var alerts = new List<AlertDto>();
             var modes = new Dictionary<string, DroneMode>();

@@ -107,6 +107,25 @@ public class ScenarioIgniteResetTests
     }
 
     [Fact]
+    public void Extinguish_puts_out_every_fire_and_its_heat()
+    {
+        var s = new Scenario(FallbackMap(), 1);
+        s.Ignite(5, 5);
+        s.Hazards.Advance(30);
+        Assert.NotEmpty(s.World.Hazards(HazardType.Fire));
+        var version = s.World.HazardVersion;
+
+        s.Extinguish();
+
+        Assert.Empty(s.World.Hazards(HazardType.Fire));
+        Assert.Empty(s.World.Hazards(HazardType.Heat));
+        Assert.True(s.World.HazardVersion > version);
+        s.Hazards.Advance(30); // nothing left to spread or heat up
+        Assert.Empty(s.World.Hazards(HazardType.Fire));
+        Assert.Empty(s.World.Hazards(HazardType.Heat));
+    }
+
+    [Fact]
     public void Reset_restores_the_initial_scenario()
     {
         var s = new Scenario(FallbackMap(), 9);

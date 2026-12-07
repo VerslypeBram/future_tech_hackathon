@@ -68,6 +68,16 @@ export class MockHazards {
     this.fireAcc = this.smokeAcc = 0;
   }
 
+  /** Puts out every fire: the heat goes with it, the smoke that is already there clears by itself. */
+  extinguish() {
+    this.fire.fill(0);
+    this.heat.fill(0);
+    this.found[0].fill(0);
+    this.found[2].fill(0);
+    this.smokeSources = [];
+    this.fireAcc = 0;
+  }
+
   ignite([cx, cy]: GridPos, intensity = FIRE_START) {
     const i = cy * this.W + cx;
     if (this.open[i] && this.fire[i] < intensity) this.fire[i] = intensity;

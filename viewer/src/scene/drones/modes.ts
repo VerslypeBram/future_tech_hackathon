@@ -15,13 +15,16 @@ export const MODE_STYLE: Record<DroneMode, ModeStyle> = {
   MAPPING: { color: '#2f80ed', label: 'mappen', spin: 1 },
   SCANNING: { color: '#ff7a1a', label: 'scannen', spin: 1 },
   ESCORTING_PERSON: { color: '#22c55e', label: 'begeleidt persoon', spin: 1 },
-  GUIDING_FIREFIGHTERS: { color: '#8b5cf6', label: 'leidt brandweer', spin: 1 },
+  GUIDING_FIREFIGHTERS: { color: '#8b5cf6', label: 'deur verlicht', spin: 1 },
   WINDOW_INSPECTION: { color: '#14b8a6', label: 'raaminspectie', spin: 1 },
   RETURNING: { color: '#60a5fa', label: 'keert terug', spin: 1 },
   LANDING: { color: '#f5a524', label: 'landen', spin: 0.75 },
   LANDED: { color: '#8a94a3', label: 'geland', spin: 0 },
   LOST: { color: '#e11d48', label: 'verbinding kwijt', spin: 0 },
 };
+
+/** Label for a GUIDING_FIREFIGHTERS drone with its LED deck still off, i.e. on its way to the door. */
+export const GUIDING_MOVING_LABEL = 'leidt brandweer';
 
 /** Modes where the drone is (or may be) in the air and gets floor markers. */
 export const AIRBORNE: ReadonlySet<DroneMode> = new Set([

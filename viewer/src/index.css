@@ -27,6 +27,8 @@ body { font-family: system-ui, sans-serif; background: #eef1f5; }
 .dlabel .dl-bat::after { content: ''; position: absolute; right: -3px; top: 1.5px; width: 2px; height: 2px; background: rgba(255, 255, 255, 0.55); }
 .dlabel .dl-bat i { display: block; height: 100%; background: #e5e7eb; border-radius: 1px; }
 .dlabel.low .dl-bat i { background: #f59e0b; }
+.dlabel.lit { box-shadow: 0 0 10px rgba(255, 246, 224, 0.45), inset 0 0 0 1px rgba(255, 246, 224, 0.8); }
+.dlabel.lit .dl-dot { background: #fff6e0; box-shadow: 0 0 8px #fff6e0; }
 .dlabel.compact { padding: 2px 7px 2px 5px; opacity: 0.85; }
 .dlabel.lost { background: rgba(120, 10, 30, 0.88); animation: dl-blink 0.66s steps(1) infinite; }
 .dlabel.lost .dl-mode { color: #fff; font-weight: 600; }
@@ -61,6 +63,7 @@ body { font-family: system-ui, sans-serif; background: #eef1f5; }
 .ctl:disabled { opacity: 0.32; cursor: default; filter: saturate(0.3); }
 .ctl.primary { --c: #0ea5e9; }
 .ctl.fire { --c: #ea580c; }
+.ctl.water { --c: #2563eb; }
 .ctl.alarm { --c: #e11d48; }
 .ctl.warn { --c: #d97706; }
 .ctl.plain { --c: #475569; }
