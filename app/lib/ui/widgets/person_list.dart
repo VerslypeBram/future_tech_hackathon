@@ -10,6 +10,7 @@ import '../theme/theme.dart';
 /// (label, color, icon) of a person status: never color alone (§1.5).
 (String, Color, IconData) personStatusStyle(String status) => switch (status) {
       'TRAPPED' => ('Vast', AppColors.critical, Icons.person_pin_circle_outlined),
+      'UNRESPONSIVE' => ('Reageert niet', AppColors.criticalPressed, Icons.person_off_outlined),
       'ESCORTED' => ('Begeleid', AppColors.primary, Icons.directions_walk),
       'SAFE' => ('Veilig', AppColors.success, Icons.check_circle_outline),
       _ => (status, AppColors.inkTertiary, Icons.help_outline),
@@ -92,7 +93,7 @@ class PersonRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = entry.person;
     final (label, color, icon) = personStatusStyle(p.status);
-    final trapped = p.status == 'TRAPPED';
+    final trapped = needsRescue(p.status);
     final t = entry.timing;
     final time = t == null ? null : formatElapsed(t.trappedFor(now));
     final sub = [

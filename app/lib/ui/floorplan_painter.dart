@@ -118,6 +118,7 @@ class FloorplanPainter extends CustomPainter {
   };
   static const _personColors = {
     'TRAPPED': AppColors.critical,
+    'UNRESPONSIVE': AppColors.criticalPressed,
     'ESCORTED': AppColors.primary,
     'SAFE': AppColors.success,
   };
@@ -192,6 +193,22 @@ class FloorplanPainter extends CustomPainter {
         final color = _personColors[p.status] ?? AppColors.critical;
         canvas.drawCircle(Offset(p.x, p.y), 0.42, Paint()..color = Colors.white);
         canvas.drawCircle(Offset(p.x, p.y), 0.34, Paint()..color = color);
+        if (p.status == 'UNRESPONSIVE') {
+          // Extra ring + cross: unresponsive must not read as plain "trapped".
+          canvas.drawCircle(
+              Offset(p.x, p.y),
+              0.58,
+              Paint()
+                ..color = AppColors.criticalPressed
+                ..style = PaintingStyle.stroke
+                ..strokeWidth = 0.1);
+          final cross = Paint()
+            ..color = Colors.white
+            ..strokeWidth = 0.07
+            ..strokeCap = StrokeCap.round;
+          canvas.drawLine(Offset(p.x - 0.14, p.y - 0.14), Offset(p.x + 0.14, p.y + 0.14), cross);
+          canvas.drawLine(Offset(p.x - 0.14, p.y + 0.14), Offset(p.x + 0.14, p.y - 0.14), cross);
+        }
       }
     }
 

@@ -12,6 +12,7 @@ import '../state/connection.dart';
 import '../state/providers.dart';
 import '../state/alert_effects.dart';
 import '../state/jury.dart';
+import '../state/persons.dart';
 import '../state/alert_log.dart';
 import 'floorplan_view.dart';
 import 'labels.dart';
@@ -384,7 +385,7 @@ class _StandbyStats extends StatelessWidget {
     final incidents = s == null
         ? 0
         : s.hazards.where((h) => h.discovered && h.type == 'fire').length +
-            s.persons.where((p) => p.discovered && p.status == 'TRAPPED').length;
+            s.persons.where((p) => p.discovered && needsRescue(p.status)).length;
     final rooms = map?.rooms.length ?? 0;
     final cov = s?.coverage ?? 0;
     return StatStrip(items: [
@@ -785,7 +786,7 @@ class _EmergencyOverlay extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    int count(String status) => state.persons.where((p) => p.discovered && p.status == status).length;
+    int count(String status) => state.persons.where((p) => p.discovered && (status == 'TRAPPED' ? needsRescue(p.status) : p.status == status)).length;
     final maxHeight = MediaQuery.sizeOf(context).height * 0.4;
     return Column(
       mainAxisSize: MainAxisSize.min,

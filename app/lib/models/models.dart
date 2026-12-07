@@ -334,8 +334,18 @@ class Alert {
 
   /// A refused command is feedback, not an emergency: always a small toast
   /// (`warning`), never the red critical banner.
-  Alert get normalized =>
-      code == 'COMMAND_REJECTED' && level == 'critical' ? Alert(level: 'warning', text: text, targetId: targetId, code: code) : this;
+  ///
+  /// `NO_SAFE_EXIT` is always critical (banner, flash and sound), also when
+  /// the backend sends a lower level.
+  Alert get normalized {
+    if (code == 'COMMAND_REJECTED' && level == 'critical') {
+      return Alert(level: 'warning', text: text, targetId: targetId, code: code);
+    }
+    if (code == 'NO_SAFE_EXIT' && level != 'critical') {
+      return Alert(level: 'critical', text: text, targetId: targetId, code: code);
+    }
+    return this;
+  }
 
   factory Alert.fromJson(Map<String, dynamic> j) => Alert(
         level: j['level'] as String? ?? 'info',

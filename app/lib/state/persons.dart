@@ -8,7 +8,7 @@ import 'providers.dart';
 /// from the moment the person was discovered.
 class PersonTiming {
   final DateTime firstSeen;
-  final DateTime? freedAt; // first state in which status != TRAPPED
+  final DateTime? freedAt; // first state in which the person no longer needs rescue
 
   const PersonTiming(this.firstSeen, [this.freedAt]);
 
@@ -33,7 +33,7 @@ class PersonTimingNotifier extends Notifier<Map<String, PersonTiming>> {
       if (old == null) {
         out[p.id] = PersonTiming(t);
         changed = true;
-      } else if (old.freedAt == null && p.status != 'TRAPPED') {
+      } else if (old.freedAt == null && !needsRescue(p.status)) {
         out[p.id] = PersonTiming(old.firstSeen, t);
         changed = true;
       } else {
@@ -68,6 +68,10 @@ String roomNameAt(MapData? map, double x, double y) {
   return 'het gebouw';
 }
 
+/// Still in the building and not on the way out: `TRAPPED`, or
+/// `UNRESPONSIVE` (found, but does not follow an escort).
+bool needsRescue(String status) => status == 'TRAPPED' || status == 'UNRESPONSIVE';
+
 /// Discovered persons, most urgent first: trapped by backend priority
 /// (1 = most urgent, 0 = not ranked, last), then escorted, then safe; ties
 /// by the longest-known first.
@@ -77,7 +81,7 @@ List<PersonEntry> rankPersons(StateData? state, MapData? map, Map<String, Person
       if (p.discovered) PersonEntry(p, roomNameAt(map, p.x, p.y), timing[p.id]),
   ];
   int group(String status) => switch (status) {
-        'TRAPPED' => 0,
+        'TRAPPED' || 'UNRESPONSIVE' => 0,
         'ESCORTED' => 1,
         _ => 2,
       };

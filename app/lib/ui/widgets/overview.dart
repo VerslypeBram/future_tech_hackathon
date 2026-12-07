@@ -3,6 +3,7 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 
 import '../../models/models.dart';
+import '../../state/persons.dart';
 import '../theme/theme.dart';
 import 'drone_card.dart';
 import 'ds_widgets.dart';
@@ -31,7 +32,8 @@ class OverviewPanel extends StatelessWidget {
     final maxCo = cos.isEmpty ? 0.0 : cos.reduce(max);
     final cov = s?.coverage ?? 0;
     final fires = s?.hazards.where((h) => h.discovered && h.type == 'fire').length ?? 0;
-    int persons(String status) => s?.persons.where((p) => p.discovered && p.status == status).length ?? 0;
+    int persons(String status) =>
+        s?.persons.where((p) => p.discovered && (status == 'TRAPPED' ? needsRescue(p.status) : p.status == status)).length ?? 0;
     final trapped = persons('TRAPPED');
     String pct(double v) => '${(v * 100).round()} %';
 
