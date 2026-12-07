@@ -5,6 +5,7 @@ import * as THREE from 'three';
 import { CELL, cellCenter, toThree, type SimMap, type Stair } from '../types';
 import { makeScanMaterial, STAGGER, UNKNOWN } from './scan';
 import { chaikin, contours, exteriorMask, wallSegments, type Pt } from './geometry';
+import { doorBoxes, placeDoors, type DoorBox, type DoorKind } from './doors';
 
 export const WALL_H = 2.6;
 const BAND_H = 0.7; // white floor band above the glass, like the Penta facade
@@ -125,6 +126,56 @@ function StairMesh({ s }: { s: Stair }) {
     <>
       <Segments segs={steps} color={s.kind === 'seating' ? COLORS.wood : COLORS.step} />
       <Segments segs={rails} color={COLORS.glass} opacity={0.35} />
+    </>
+  );
+}
+
+// ---------- doors ----------
+
+const DOOR_LOOK: Record<DoorKind, { color: string; roughness: number; metalness?: number; glass?: boolean; wall?: boolean }> = {
+  frame: { color: '#8f9396', roughness: 0.6 },
+  leaf: { color: '#7d8185', roughness: 0.55 },
+  header: { color: COLORS.wall, roughness: 0.9, wall: true },
+  wood: { color: COLORS.wood, roughness: 0.7 },
+  glass: { color: COLORS.glass, roughness: 0.05, metalness: 0.1, glass: true },
+  handle: { color: '#d4d6d8', roughness: 0.3, metalness: 0.8 },
+};
+
+/** One kind of door part for all doors, instanced; doors whose cells aren't scanned yet are hidden. */
+function DoorPart({ kind, boxes, known, cells, opacity }: { kind: DoorKind; boxes: DoorBox[]; known: Set<number> | null; cells: number[][]; opacity: number }) {
+  const ref = useRef<THREE.InstancedMesh>(null);
+  const segs = useMemo(() => boxes.map((b) => seg(b.a, b.b, b.y0, b.h, b.t)), [boxes]);
+  useLayoutEffect(() => {
+    const mesh = ref.current;
+    if (!mesh) return;
+    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0);
+    const zero = new THREE.Matrix4().makeScale(0, 0, 0);
+    segs.forEach((s, i) => {
+      if (known && !cells[boxes[i].door].some((c) => known.has(c))) { mesh.setMatrixAt(i, zero); return; }
+      q.setFromAxisAngle(up, s.angle);
+      m.compose(new THREE.Vector3(...s.pos), q, new THREE.Vector3(s.len, s.h, s.t));
+      mesh.setMatrixAt(i, m);
+    });
+    mesh.instanceMatrix.needsUpdate = true;
+    mesh.computeBoundingSphere();
+  }, [segs, boxes, known, cells]);
+  if (!segs.length) return null;
+  const look = DOOR_LOOK[kind];
+  const a = look.glass ? 0.3 * Math.max(opacity, 0.3) : opacity;
+  return (
+    <instancedMesh ref={ref} args={[undefined, undefined, segs.length]} castShadow={!look.glass} receiveShadow>
+      <boxGeometry args={[1, 1, 1]} />
+      <meshStandardMaterial color={look.color} roughness={look.roughness} metalness={look.metalness ?? 0} transparent={a < 1} opacity={a} depthWrite={!look.glass} />
+    </instancedMesh>
+  );
+}
+
+function Doors({ boxes, known, opacity }: { boxes: { doors: Record<DoorKind, DoorBox[]>; cells: number[][] }; known: Set<number> | null; opacity: number }) {
+  return (
+    <>
+      {(Object.keys(boxes.doors) as DoorKind[]).map((k) => (
+        <DoorPart key={k} kind={k} boxes={boxes.doors[k]} known={known} cells={boxes.cells} opacity={opacity} />
+      ))}
     </>
   );
 }
@@ -293,9 +344,11 @@ export function Building({ map, wallOpacity, showLabels, showGround = true, know
       contours(map, (i) => set.has(i), 1.0).forEach((l, k) => roomFloors.push({ id: `${r.id}-${k}`, shape: shapeFrom(l), color }));
     }
 
-    const wallLines: [Pt, Pt][] = map.walls?.length
+    const tracedWalls: [Pt, Pt][] = map.walls?.length
       ? map.walls.map(([x1, y1, x2, y2]) => [[x1, y1], [x2, y2]] as [Pt, Pt])
       : wallSegments(map, exterior);
+    // real doors (with a sidelight) where the plan has door cells, cut out of the walls
+    const { doors, walls: wallLines } = placeDoors(map, tracedWalls);
     const walls = wallLines.map(([a, b]) => seg(a, b, 0, WALL_H, WALL_T, WALL_T));
     // the same walls cut into short pieces, for live mode where only scanned parts show
     const wallPieces: { s: Seg; cx: number; cy: number }[] = [];
@@ -336,6 +389,7 @@ export function Building({ map, wallOpacity, showLabels, showGround = true, know
       wallPieces,
       rails,
       exits,
+      doors: { doors: doorBoxes(doors, WALL_H, WALL_T), cells: doors.map((d) => d.cells) },
     };
   }, [map]);
 
@@ -363,6 +417,7 @@ export function Building({ map, wallOpacity, showLabels, showGround = true, know
       <group>
         <ScanTiles map={map} known={known} />
         <ScanWalls pieces={geo.wallPieces} map={map} known={known} opacity={wallOpacity} />
+        <Doors boxes={geo.doors} known={known} opacity={wallOpacity} />
         {map.exits.filter((e) => seen([e])).map(([cx, cy], i) => {
           const [x, y] = cellCenter(map, cx, cy);
           return (
@@ -423,6 +478,7 @@ export function Building({ map, wallOpacity, showLabels, showGround = true, know
       {/* interior walls, glass balustrade around atrium voids */}
       <Segments segs={geo.walls} color={COLORS.wall} opacity={wallOpacity} />
       <Segments segs={geo.rails} color={COLORS.glass} opacity={0.4} />
+      <Doors boxes={geo.doors} known={null} opacity={wallOpacity} />
 
       {(map.stairs ?? []).map((s) => (
         <StairMesh key={s.id} s={s} />

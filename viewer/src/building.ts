@@ -94,13 +94,45 @@ export interface Detector {
   roomName: string;
 }
 
-/** spacing between detectors in big open spaces (corridor, atrium), meters */
-const DETECTOR_SPACING = 6;
+/** the shared hallway gets about one detector per this many m², between 2 and 5 */
+const HALL_M2_PER_DETECTOR = 60;
+const HALL_MIN = 2;
+const HALL_MAX = 5;
 const detectorCache = new WeakMap<SimMap, Detector[]>();
 
 /**
- * A ceiling detector in every room and hall: one near the middle of each room, and more,
- * about every 6 m, in the big spaces. Deterministic, so the mock and the viewer agree.
+ * `k` spots spread evenly over a set of cells: farthest-point picks, then a few rounds that
+ * move each spot to the middle of the cells nearest to it (snapped onto one of them).
+ * Straight-line distance, because a traced hallway comes in several pieces cut by door frames.
+ */
+function spreadOver(cells: [number, number][], k: number): [number, number][] {
+  const d2 = (a: [number, number], x: number, y: number) => (a[0] - x) ** 2 + (a[1] - y) ** 2;
+  const nearest = (pts: [number, number][], x: number, y: number) => pts.reduce((b, c) => (d2(c, x, y) < d2(b, x, y) ? c : b), pts[0]);
+  const mid = (pts: [number, number][]) => nearest(pts, pts.reduce((a, c) => a + c[0], 0) / pts.length, pts.reduce((a, c) => a + c[1], 0) / pts.length);
+  const seeds = [mid(cells)];
+  const gap = cells.map((c) => d2(c, ...seeds[0]));
+  while (seeds.length < k) {
+    let best = 0;
+    for (let i = 1; i < cells.length; i++) if (gap[i] > gap[best]) best = i;
+    if (gap[best] === 0) break;
+    seeds.push(cells[best]);
+    cells.forEach((c, i) => { gap[i] = Math.min(gap[i], d2(c, ...cells[best])); });
+  }
+  for (let it = 0; it < 8 && seeds.length > 1; it++) {
+    const groups: [number, number][][] = seeds.map(() => []);
+    for (const c of cells) {
+      let j = 0;
+      for (let s = 1; s < seeds.length; s++) if (d2(c, ...seeds[s]) < d2(c, ...seeds[j])) j = s;
+      groups[j].push(c);
+    }
+    groups.forEach((g, j) => { if (g.length) seeds[j] = mid(g); });
+  }
+  return seeds;
+}
+
+/**
+ * Ceiling detectors: exactly one in every room (near its middle), and 2 to 5 spread along the
+ * shared hallway depending on its size. Deterministic, so the mock and the viewer agree.
  */
 export function detectorsOf(map: SimMap): Detector[] {
   const hit = detectorCache.get(map);
@@ -109,22 +141,14 @@ export function detectorsOf(map: SimMap): Detector[] {
   const out: Detector[] = [];
   for (const r of map.rooms) {
     if (r.void || r.id.startsWith('stair') || (r.id.startsWith('space') && r.cells.length < 40)) continue;
-    const cells = r.cells.filter(([x, y]) => map.cells[y * W + x] === CELL.FLOOR);
+    const cells = r.cells.filter(([x, y]) => map.cells[y * W + x] === CELL.FLOOR) as [number, number][];
     if (!cells.length) continue;
-    const cx = cells.reduce((a, c) => a + c[0], 0) / cells.length, cy = cells.reduce((a, c) => a + c[1], 0) / cells.length;
-    // greedy cover: start nearest the middle, then the cell farthest from every placed detector
-    const rCells = DETECTOR_SPACING / cs;
-    const placed: [number, number][] = [cells.reduce((b, c) => (Math.hypot(c[0] - cx, c[1] - cy) < Math.hypot(b[0] - cx, b[1] - cy) ? c : b), cells[0])];
-    for (;;) {
-      let best: [number, number] | null = null, bd = 0;
-      for (const c of cells) {
-        const d = Math.min(...placed.map((p) => Math.hypot(c[0] - p[0], c[1] - p[1])));
-        if (d > bd) { bd = d; best = c; }
-      }
-      if (!best || bd < rCells) break;
-      placed.push(best);
-    }
-    placed.forEach((c, k) => out.push({ id: `f${map.floor ?? 0}-${r.id}-${k + 1}`, x: (c[0] + 0.5) * cs, y: (c[1] + 0.5) * cs, cell: c, roomId: r.id, roomName: r.name }));
+    const k = r.id === 'corridor'
+      ? Math.min(HALL_MAX, Math.max(HALL_MIN, Math.round((cells.length * cs * cs) / HALL_M2_PER_DETECTOR)))
+      : 1;
+    spreadOver(cells, k).forEach((c, n) => {
+      out.push({ id: `f${map.floor ?? 0}-${r.id}-${n + 1}`, x: (c[0] + 0.5) * cs, y: (c[1] + 0.5) * cs, cell: c, roomId: r.id, roomName: r.name });
+    });
   }
   detectorCache.set(map, out);
   return out;
