@@ -48,7 +48,18 @@ class DsSegmented<T> extends StatelessWidget {
   /// Fill the available width with equal segments (labels may ellipsize).
   final bool expand;
 
-  const DsSegmented({super.key, required this.segments, required this.selected, required this.onChanged, this.expand = false});
+  /// Count shown as a small pill after a segment's label (e.g. unread log
+  /// entries). Segments without an entry, or with 0, show none.
+  final Map<T, int> badges;
+
+  const DsSegmented({
+    super.key,
+    required this.segments,
+    required this.selected,
+    required this.onChanged,
+    this.expand = false,
+    this.badges = const {},
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -66,10 +77,10 @@ class DsSegmented<T> extends StatelessWidget {
           for (final (value, label, icon) in segments)
             if (expand)
               Expanded(
-                child: _Segment(label: label, icon: icon, selected: value == selected, onTap: () => onChanged(value)),
+                child: _Segment(label: label, icon: icon, badge: badges[value] ?? 0, selected: value == selected, onTap: () => onChanged(value)),
               )
             else
-              _Segment(label: label, icon: icon, selected: value == selected, onTap: () => onChanged(value)),
+              _Segment(label: label, icon: icon, badge: badges[value] ?? 0, selected: value == selected, onTap: () => onChanged(value)),
         ],
       ),
     );
@@ -79,10 +90,11 @@ class DsSegmented<T> extends StatelessWidget {
 class _Segment extends StatelessWidget {
   final String label;
   final IconData? icon;
+  final int badge;
   final bool selected;
   final VoidCallback onTap;
 
-  const _Segment({required this.label, required this.icon, required this.selected, required this.onTap});
+  const _Segment({required this.label, required this.icon, required this.badge, required this.selected, required this.onTap});
 
   @override
   Widget build(BuildContext context) {
@@ -107,6 +119,16 @@ class _Segment extends StatelessWidget {
               Flexible(
                 child: Text(label.toUpperCase(), style: AppText.label.copyWith(color: fg), maxLines: 1, overflow: TextOverflow.ellipsis),
               ),
+              if (badge > 0) ...[
+                const SizedBox(width: AppSpace.xs),
+                Container(
+                  constraints: const BoxConstraints(minWidth: 20, minHeight: 20),
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                  decoration: const BoxDecoration(color: AppColors.primary, borderRadius: BorderRadius.all(Radius.circular(10))),
+                  alignment: Alignment.center,
+                  child: Text('$badge', style: AppText.label.copyWith(color: Colors.white, fontSize: 12, height: 1)),
+                ),
+              ],
             ],
           ),
         ),
