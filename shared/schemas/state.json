@@ -53,7 +53,10 @@
               "RETURNING",
               "LANDING",
               "LANDED",
-              "LOST"
+              "LOST",
+              "EMERGENCY_LANDING",
+              "FAULT",
+              "CRASHED"
             ]
           },
           "x": {
@@ -98,6 +101,20 @@
               "coPpm"
             ],
             "additionalProperties": false
+          },
+          "faults": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "uniqueItems": true,
+            "description": "Active faults, e.g. motor_m2, ranger_front, flow, temp_sensor, battery. Empty or absent = healthy"
+          },
+          "lastSeenMs": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "ms since the last telemetry from this drone"
           }
         },
         "required": [
@@ -175,7 +192,8 @@
             "enum": [
               "TRAPPED",
               "ESCORTED",
-              "SAFE"
+              "SAFE",
+              "UNRESPONSIVE"
             ]
           },
           "discovered": {

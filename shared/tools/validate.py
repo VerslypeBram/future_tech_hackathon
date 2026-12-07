@@ -28,7 +28,16 @@ def check(name, doc):
 ok = True
 targets = [("map", SHARED / "map.json")]
 targets += [("map", p) for p in sorted((SHARED / "floors").glob("*.json"))]  # other storeys
-targets += [(p.stem, p) for p in sorted((SHARED / "samples").glob("*.json"))]
+
+
+def schema_name(stem):
+    """state_faults.json is a second sample of the state schema: strip suffixes until a schema exists."""
+    while not (SHARED / "schemas" / f"{stem}.json").exists() and "_" in stem:
+        stem = stem.rsplit("_", 1)[0]
+    return stem
+
+
+targets += [(schema_name(p.stem), p) for p in sorted((SHARED / "samples").glob("*.json"))]
 for name, path in targets:
     doc = load(path)
     good = check(name, doc)
