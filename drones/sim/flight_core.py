@@ -130,12 +130,22 @@ class FlightCore(ABC):
     def docked(self):
         b = self.body
         return (not self.motors_on
-                and b.pos[2] <= self.params.ground_height
+                and abs(b.pos[2] - self.dock[2]) <= self.params.ground_height
                 and np.linalg.norm(b.pos[:2] - self.dock[:2]) <= self.params.dock_radius)
 
     # ------------------------------------------------------------ internals
 
+    def _update_surface(self):
+        # Docks hang on a wall console above the floor. The console carries the drone
+        # while it rests or lands on it; after takeoff the drone leaves it freely.
+        b = self.body
+        on_console = (np.linalg.norm(b.pos[:2] - self.dock[:2]) <= self.params.dock_radius
+                      and b.pos[2] >= self.dock[2] - 0.05)
+        resting = not self.motors_on or self.hl_state == LANDING
+        b.ground_z = float(self.dock[2]) if on_console and resting else 0.0
+
     def _inner_step(self):
+        self._update_surface()
         run_outer = self._tick % self._outer_every == 0
         cmd = self._control(run_outer) if self.motors_on else np.zeros(4)
         self.body.step(cmd, self._dt)
@@ -148,7 +158,7 @@ class FlightCore(ABC):
         if self.hl_state == TAKEOFF and self._plan_finished():
             self.hl_state = FLYING
         elif self.hl_state == LANDING and self._plan_finished() \
-                and self.body.pos[2] <= self._land_height + self.params.ground_height:
+                and self.body.pos[2] <= max(self._land_height, self.body.ground_z) + self.params.ground_height:
             self.motors_on = False
             self.hl_state = LANDED
             self._reset_controller()

@@ -1,0 +1,255 @@
+"""Drone bridge: connects the simulated swarm to the backend over the /drones WebSocket.
+
+Protocol (see shared/README.md and shared/schemas):
+- drone -> backend: `hello` once per connection, then `telemetry` per drone at 20 Hz.
+- backend -> drone: `heartbeat` (>= 2 Hz) and `drone_cmd` (takeoff, go_to, land, stop, set_led).
+
+Safety, done here on the drone side so it also works when the link is gone:
+- Failsafe: no heartbeat for 2 s -> the drone lands by itself.
+- Geofence: go_to targets outside the building or above 2.4 m are rejected.
+
+The swarm keeps flying while disconnected; the bridge reconnects with backoff.
+"""
+
+import asyncio
+import json
+import logging
+import math
+import re
+from pathlib import Path
+
+import websockets
+
+from .sim import Swarm
+from .sim.flight_core import FLYING, IDLE, LANDED, LANDING, STOPPED, TAKEOFF
+
+log = logging.getLogger("bridge")
+
+TELEMETRY_HZ = 20
+HEARTBEAT_TIMEOUT_S = 2.0
+FAILSAFE_DESCENT_SPEED = 0.8   # m/s
+MAX_HEIGHT = 2.4               # m, geofence ceiling
+RANGER_MAX = 4.0               # m, multi-ranger out of range (placeholder until the simulated decks, #4)
+DEFAULT_MAP = Path(__file__).resolve().parent.parent / "shared" / "map.json"
+LED_PATTERN = re.compile(r"^#[0-9a-fA-F]{6}$")
+
+# flight core hl_state -> contract hlState
+HL_STATE = {
+    IDLE: "IDLE",
+    TAKEOFF: "TAKING_OFF",
+    FLYING: "FLYING",
+    LANDING: "LANDING",
+    LANDED: "LANDED",
+    STOPPED: "LANDED",  # motors off
+}
+
+
+def load_map(path=DEFAULT_MAP):
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def spawn_points(docks, count):
+    """One drone per dock (on the dock console). Extra drones stand on the floor under a dock."""
+    points = []
+    for i in range(count):
+        dock = docks[i % len(docks)]
+        row = i // len(docks)
+        if row == 0:
+            points.append((dock["x"], dock["y"], dock["z"]))
+        else:
+            points.append((dock["x"], dock["y"] + 0.4 * row, 0.0))
+    return points
+
+
+class Geofence:
+    """Building bounding box (from the map) plus a height limit."""
+
+    def __init__(self, width_m, depth_m, max_height=MAX_HEIGHT):
+        self.width_m = width_m
+        self.depth_m = depth_m
+        self.max_height = max_height
+
+    @classmethod
+    def from_map(cls, building):
+        return cls(building["width"] * building["cellSize"], building["height"] * building["cellSize"])
+
+    def violation(self, x, y, z):
+        """Returns why (x, y, z) is not allowed, or None when it is."""
+        if not (0.0 <= x <= self.width_m and 0.0 <= y <= self.depth_m):
+            return f"({x:.2f}, {y:.2f}) is outside the building (0..{self.width_m:g} x 0..{self.depth_m:g} m)"
+        if not 0.0 <= z <= self.max_height:
+            return f"height {z:.2f} m is outside 0..{self.max_height:g} m"
+        return None
+
+
+class CommandRejected(Exception):
+    """A drone_cmd that is valid JSON but not allowed (geofence, no heartbeat, wrong state)."""
+
+
+class DroneBridge:
+    def __init__(self, url, swarm: Swarm, geofence: Geofence):
+        self.url = url
+        self.swarm = swarm
+        self.geofence = geofence
+        self.ws = None
+        self.leds = {d.id: "#000000" for d in swarm}
+        self.last_heartbeat = {d.id: -math.inf for d in swarm}
+        self._link_lost = {d.id: True for d in swarm}
+
+    # ------------------------------------------------------------ main loops
+
+    async def run(self):
+        sim = asyncio.create_task(self._sim_loop())
+        try:
+            await self._connect_loop()
+        finally:
+            sim.cancel()
+
+    async def _connect_loop(self):
+        backoff = 0.5
+        while True:
+            try:
+                async with websockets.connect(self.url, open_timeout=3) as ws:
+                    log.info("connected to %s", self.url)
+                    backoff = 0.5
+                    self.ws = ws
+                    await ws.send(json.dumps({"type": "hello", "ids": [d.id for d in self.swarm]}))
+                    async for raw in ws:
+                        self._on_message(raw)
+                log.warning("connection closed by backend")
+            except (OSError, asyncio.TimeoutError, websockets.exceptions.WebSocketException) as e:
+                log.warning("no connection to %s (%s), retry in %.1f s", self.url, e or type(e).__name__, backoff)
+            finally:
+                self.ws = None
+            await asyncio.sleep(backoff)
+            backoff = min(backoff * 2, 5.0)
+
+    async def _sim_loop(self):
+        """Steps the swarm in real time and sends telemetry, connected or not."""
+        loop = asyncio.get_running_loop()
+        dt = 1.0 / TELEMETRY_HZ
+        next_tick = loop.time()
+        while True:
+            self.swarm.step(dt)
+            self._watchdog(loop.time())
+            ws = self.ws
+            if ws is not None:
+                try:
+                    for drone in self.swarm:
+                        await ws.send(json.dumps(self.telemetry(drone)))
+                except websockets.exceptions.ConnectionClosed:
+                    pass  # the connect loop handles reconnecting
+            next_tick += dt
+            delay = next_tick - loop.time()
+            if delay < -0.5:  # fell far behind (debugger, slow machine): don't try to catch up
+                next_tick = loop.time()
+                delay = 0.0
+            await asyncio.sleep(max(0.0, delay))
+
+    # -------------------------------------------------------------- failsafe
+
+    def _watchdog(self, now):
+        for drone in self.swarm:
+            lost = now - self.last_heartbeat[drone.id] > HEARTBEAT_TIMEOUT_S
+            if lost and not self._link_lost[drone.id]:
+                log.warning("%s: no heartbeat for %.0f s, link lost", drone.id, HEARTBEAT_TIMEOUT_S)
+            self._link_lost[drone.id] = lost
+            if lost and drone.hl_state in (TAKEOFF, FLYING):
+                z = float(drone.body.pos[2])
+                drone.land(0.0, max(1.5, z / FAILSAFE_DESCENT_SPEED))
+                log.warning("%s: failsafe, landing from %.2f m", drone.id, z)
+
+    # -------------------------------------------------------------- messages
+
+    def _on_message(self, raw):
+        try:
+            msg = json.loads(raw)
+        except (TypeError, ValueError):
+            log.warning("ignored non-JSON message: %r", raw[:80])
+            return
+        kind = msg.get("type")
+        if kind == "heartbeat":
+            self._on_heartbeat(msg)
+        elif kind == "drone_cmd":
+            self._on_drone_cmd(msg)
+        else:
+            log.debug("ignored message type %r", kind)
+
+    def _on_heartbeat(self, msg):
+        now = asyncio.get_running_loop().time()
+        # The contract heartbeat goes to all drones. An optional "ids" list limits it to some
+        # drones, so the backend can cut the link of one drone (cut_link).
+        ids = msg.get("ids") or self.last_heartbeat.keys()
+        for drone_id in ids:
+            if drone_id in self.last_heartbeat:
+                if self._link_lost[drone_id]:
+                    log.info("%s: heartbeat ok", drone_id)
+                    self._link_lost[drone_id] = False
+                self.last_heartbeat[drone_id] = now
+
+    def _on_drone_cmd(self, msg):
+        drone_id, cmd, args = msg.get("id"), msg.get("cmd"), msg.get("args") or {}
+        drone = self.swarm.drones.get(drone_id)
+        if drone is None:
+            log.warning("drone_cmd for unknown drone %r", drone_id)
+            return
+        try:
+            self.execute(drone, cmd, args)
+            log.info("%s: %s %s", drone_id, cmd, args)
+        except CommandRejected as e:
+            log.warning("%s: %s rejected: %s", drone_id, cmd, e)
+        except (TypeError, ValueError, KeyError) as e:
+            log.warning("%s: bad %s args %s (%s)", drone_id, cmd, args, e)
+
+    def execute(self, drone, cmd, args):
+        """Runs one drone_cmd on the flight core. Raises CommandRejected when it is not allowed."""
+        state = HL_STATE[drone.hl_state]
+        if cmd == "takeoff":
+            height = float(args["height"])
+            if self._link_lost[drone.id]:
+                raise CommandRejected("no heartbeat")
+            if not 0.0 < height <= MAX_HEIGHT:
+                raise CommandRejected(f"geofence, height {height:.2f} m is outside 0..{MAX_HEIGHT:g} m")
+            if not drone.takeoff(height, float(args.get("duration", 2.0))):
+                raise CommandRejected(f"drone is {state}")
+        elif cmd == "go_to":
+            x, y, z = float(args["x"]), float(args["y"]), float(args["z"])
+            reason = self.geofence.violation(x, y, z)
+            if reason:
+                raise CommandRejected(f"geofence, {reason}")
+            yaw = math.radians(float(args["yaw"])) if args.get("yaw") is not None else None
+            if not drone.go_to(x, y, z, yaw, float(args.get("duration", 2.0))):
+                raise CommandRejected(f"drone is {state}")
+        elif cmd == "land":
+            if not drone.land(float(args.get("height", 0.0)), float(args.get("duration", 2.0))):
+                raise CommandRejected(f"drone is {state}")
+        elif cmd == "stop":
+            drone.stop()
+        elif cmd == "set_led":
+            rgb = str(args["rgb"])
+            if not LED_PATTERN.match(rgb):
+                raise ValueError(f"rgb must look like #rrggbb, got {rgb!r}")
+            self.leds[drone.id] = rgb.lower()
+        else:
+            raise CommandRejected(f"unknown cmd {cmd!r}")
+
+    # ------------------------------------------------------------- telemetry
+
+    def telemetry(self, drone):
+        b = drone.body
+        x, y, z = (round(float(v), 3) for v in b.pos)
+        vx, vy, vz = (round(float(v), 3) for v in b.vel)
+        return {
+            "type": "telemetry",
+            "id": drone.id,
+            "x": x, "y": y, "z": z,
+            "vx": vx, "vy": vy, "vz": vz,
+            "yaw": round(math.degrees(drone.yaw), 1),
+            "battery": round(drone.battery, 3),
+            "ranger": {"front": RANGER_MAX, "back": RANGER_MAX, "left": RANGER_MAX,
+                       "right": RANGER_MAX, "up": RANGER_MAX},
+            "flowZ": round(max(0.0, float(b.pos[2]) - b.ground_z), 3),
+            "hlState": HL_STATE[drone.hl_state],
+            "led": self.leds[drone.id],
+        }

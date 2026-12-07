@@ -65,6 +65,7 @@ class RigidBody:
         self.J = np.diag(params.inertia)
         self.J_inv = np.linalg.inv(self.J)
         self._steps = 0
+        self.ground_z = 0.0               # surface under the drone: floor (0) or a dock console
 
         # Mixer: [T, tau_x, tau_y, tau_z] = A @ f
         d = params.arm_length
@@ -79,7 +80,7 @@ class RigidBody:
 
     @property
     def on_ground(self):
-        return self.pos[2] <= 1e-4 and self.vel[2] <= 0.0
+        return self.pos[2] <= self.ground_z + 1e-4 and self.vel[2] <= 0.0
 
     def mix(self, thrust, torque):
         """Collective thrust (N) + body torques (N*m) -> clipped motor thrusts (N)."""
@@ -113,9 +114,9 @@ class RigidBody:
             u, _, vt = np.linalg.svd(self.R)
             self.R = u @ vt
 
-        # Ground contact: the floor holds the drone, level and still
-        if self.pos[2] <= 0.0:
-            self.pos[2] = 0.0
+        # Ground contact: the floor (or dock) holds the drone, level and still
+        if self.pos[2] <= self.ground_z:
+            self.pos[2] = self.ground_z
             if self.vel[2] < 0.0:
                 self.vel[:] = 0.0
                 _, _, yaw = rotation_to_rpy(self.R)
