@@ -143,19 +143,28 @@ public class AlarmMission
     /// least work left. Returns false when no other drone can take over (the drone then keeps searching).
     /// </summary>
     public bool Reassign(string droneId, IReadOnlyList<DronePose> poses, IReadOnlySet<string>? excluded = null)
+        => ReassignTo(droneId, poses, excluded) is not null;
+
+    /// <summary>
+    /// Like <see cref="Reassign"/> but returns who took over: the airborne drone nearest to the first open waypoint.
+    /// "" when the drone had nothing left to search, null when nobody can take over.
+    /// </summary>
+    public string? ReassignTo(string droneId, IReadOnlyList<DronePose> poses, IReadOnlySet<string>? excluded = null)
     {
-        if (!_drones.TryGetValue(droneId, out var from)) return true;
-        if (from.Done) return true;
+        if (!_drones.TryGetValue(droneId, out var from)) return "";
+        if (from.Done) return "";
+
+        var open = (from.Target is { } t ? new List<(double X, double Y)> { t } : new()).Concat(from.Waypoints).ToList();
+        var anchor = open.Count > 0 ? open[0] : from.Start;
 
         var candidates = poses
-            .Where(p => p.Airborne && p.Id != droneId && _drones.ContainsKey(p.Id) && (excluded is null || !excluded.Contains(p.Id)))
+            .Where(p => p.Airborne && !p.Lost && p.Id != droneId && _drones.ContainsKey(p.Id) && (excluded is null || !excluded.Contains(p.Id)))
             .Select(p => (Pose: p, State: _drones[p.Id]))
-            .OrderBy(c => c.State.Waypoints.Count + (c.State.Target is null ? 0 : 1)).ThenBy(c => c.Pose.Id, StringComparer.Ordinal)
+            .OrderBy(c => Distance((c.Pose.X, c.Pose.Y), anchor)).ThenBy(c => c.Pose.Id, StringComparer.Ordinal)
             .ToList();
-        if (candidates.Count == 0) return false;
+        if (candidates.Count == 0) return null;
 
         var (pose, to) = candidates[0];
-        var open = (from.Target is { } t ? new List<(double X, double Y)> { t } : new()).Concat(from.Waypoints).ToList();
 
         var last = to.Waypoints.Count > 0 ? to.Waypoints.Last() : to.Target ?? (pose.X, pose.Y);
         if (open.Count > 0)
@@ -170,7 +179,7 @@ public class AlarmMission
         from.Target = null;
         from.Rooms = new();
         from.Done = true;
-        return true;
+        return pose.Id;
     }
 
     // --- planning -------------------------------------------------------------

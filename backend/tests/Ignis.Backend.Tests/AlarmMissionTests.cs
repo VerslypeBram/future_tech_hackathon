@@ -177,4 +177,26 @@ public class AlarmMissionTests
         var cf1 = fleet.Poses().First(p => p.Id == "cf1");
         Assert.True(Math.Abs(cf1.X - 2.0) < 0.5 && Math.Abs(cf1.Y - 3.0) < 0.5); // back at its dock
     }
+
+    [Fact]
+    public async Task A_lost_drone_gives_a_warning_alert_that_names_the_drone_that_takes_over()
+    {
+        var (world, map) = Building();
+        var fleet = new FakeFleet();
+        fleet.Add("cf3", 2.0, 3.0, 1.0);
+        fleet.Add("cf4", 20.0, 3.0, 1.0);
+        var alarm = new AlarmMission(world, map, fleet);
+        var monitor = new BatteryMonitor(new EscortMission(world, fleet), alarm);
+        alarm.Start(fleet.Poses());
+
+        var poses = fleet.Poses().Select(p => p.Id == "cf3" ? p with { Lost = true } : p).ToList();
+        var alerts = await monitor.TickAsync(poses);
+
+        var alert = Assert.Single(alerts);
+        Assert.Equal(AlertLevel.Warning, alert.Level);
+        Assert.Equal("Drone cf3 verloren, cf4 neemt over", alert.Text);
+        Assert.Equal("cf3", alert.TargetId);
+
+        Assert.Empty(await monitor.TickAsync(poses)); // only once per lost drone
+    }
 }

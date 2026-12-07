@@ -120,22 +120,41 @@ public class EscortMission
         if (_byDrone.TryGetValue(droneId, out var job))
         {
             if (job.Phase == Phase.Return) return true; // already on its way home
-
-            var replacement = poses
-                .Where(d => d.Airborne && d.Id != droneId && d.Battery >= _opt.LowBattery && !_byDrone.ContainsKey(d.Id) && _isAvailable(d.Id))
-                .OrderBy(d => Distance((d.X, d.Y), (job.Person.X, job.Person.Y)))
-                .ThenBy(d => d.Id, StringComparer.Ordinal)
-                .FirstOrDefault();
-            if (replacement is null) return false;
-
-            // the new drone starts again with the approach; the person stays where they are
-            _byDrone.Remove(droneId);
-            _byDrone[replacement.Id] = new Escort { Person = job.Person, DroneId = replacement.Id };
+            if (await TakeOverAsync(job, droneId, poses, ct) is null) return false;
             await _control.SetLedAsync(droneId, _opt.OffLed, ct);
         }
 
         _byDrone[droneId] = new Escort { Person = new Person(), DroneId = droneId, Phase = Phase.Return };
         return true;
+    }
+
+    /// <summary>
+    /// The drone is LOST (link gone, it lands by itself): its escort goes to the nearest free drone. Nothing is sent to
+    /// the lost drone. Returns the id of the drone that takes over, null when nobody is free (try again later),
+    /// or "" when the drone had no escort job.
+    /// </summary>
+    public async Task<string?> HandOverAsync(string droneId, IReadOnlyList<DronePose> poses, CancellationToken ct = default)
+    {
+        if (!_byDrone.TryGetValue(droneId, out var job)) return "";
+        if (job.Phase == Phase.Return) { _byDrone.Remove(droneId); return ""; } // nothing to hand over
+
+        return await TakeOverAsync(job, droneId, poses, ct);
+    }
+
+    private async Task<string?> TakeOverAsync(Escort job, string droneId, IReadOnlyList<DronePose> poses, CancellationToken ct)
+    {
+        var replacement = poses
+            .Where(d => d.Airborne && !d.Lost && d.Id != droneId && d.Battery >= _opt.LowBattery && !_byDrone.ContainsKey(d.Id) && _isAvailable(d.Id))
+            .OrderBy(d => Distance((d.X, d.Y), (job.Person.X, job.Person.Y)))
+            .ThenBy(d => d.Id, StringComparer.Ordinal)
+            .FirstOrDefault();
+        if (replacement is null) return null;
+
+        // the new drone starts again with the approach; the person stays where they are
+        _byDrone.Remove(droneId);
+        _byDrone[replacement.Id] = new Escort { Person = job.Person, DroneId = replacement.Id };
+        await Task.CompletedTask;
+        return replacement.Id;
     }
 
     // --- assignment ----------------------------------------------------------
@@ -150,7 +169,7 @@ public class EscortMission
         foreach (var person in waiting)
         {
             var drone = poses
-                .Where(d => d.Airborne && d.Battery >= _opt.LowBattery && !_byDrone.ContainsKey(d.Id) && _isAvailable(d.Id))
+                .Where(d => d.Airborne && !d.Lost && d.Battery >= _opt.LowBattery && !_byDrone.ContainsKey(d.Id) && _isAvailable(d.Id))
                 .OrderBy(d => Math.Sqrt((d.X - person.X) * (d.X - person.X) + (d.Y - person.Y) * (d.Y - person.Y)))
                 .ThenBy(d => d.Id, StringComparer.Ordinal)
                 .FirstOrDefault();
