@@ -269,4 +269,63 @@ void main() {
       expect(w.state.routes, isEmpty);
     });
   });
+
+  group('jury and safety commands match the backend', () {
+    MockWorld alarmed() {
+      final w = MockWorld()..skipToReady();
+      w.command(const Command('trigger_alarm'));
+      run(w, 20);
+      return w;
+    }
+
+    test('land_all: drones land where they are, not at the dock', () {
+      final w = alarmed();
+      final before = {for (final d in w.state.drones) d.id: d};
+      w.command(const Command('land_all'));
+      run(w, 10);
+      final s = w.state;
+      expect(s.phase, 'LANDING_ALL');
+      for (final d in s.drones) {
+        expect(d.mode, 'LANDED');
+        expect(d.z, 0);
+        expect(d.x, closeTo(before[d.id]!.x, 0.01));
+        expect(d.y, closeTo(before[d.id]!.y, 0.01));
+      }
+      expect(w.takeAlerts().any((a) => a.text == 'Alle drones landen'), isTrue);
+    });
+
+    test('ignite: exit cell works, wall does not, phase and alarm unchanged', () {
+      final w = MockWorld()..skipToReady();
+      w.takeAlerts();
+      final exit = w.map.exits.first;
+      w.command(Command('ignite', cell: [exit[0], exit[1]]));
+      expect(w.state.hazards.any((h) => h.type == 'fire' && h.cell[0] == exit[0] && h.cell[1] == exit[1]), isTrue);
+      expect(w.state.phase, 'READY_FOR_EMERGENCY');
+      expect(w.takeAlerts().single.text, 'Brand gestart op [${exit[0]},${exit[1]}]');
+
+      w.command(const Command('ignite', cell: [0, 0])); // corner = wall
+      expect(w.takeAlerts(), isEmpty);
+    });
+
+    test('cut_link: LANDING at once, LOST after 2 s, nearest drone takes over', () {
+      // Cut as soon as all drones patrol, before any of them gets a task.
+      final w = MockWorld()..skipToReady();
+      w.command(const Command('trigger_alarm'));
+      run(w, 60, until: () => w.state.drones.every((d) => d.mode == 'SCANNING'));
+      expect(w.state.drones.every((d) => d.mode == 'SCANNING'), isTrue);
+      w.takeAlerts();
+      w.command(const Command('cut_link', droneId: 'cf1'));
+      var cf1 = w.state.drones.firstWhere((d) => d.id == 'cf1');
+      expect(cf1.linkOk, isFalse);
+      expect(cf1.mode, 'LANDING');
+      var texts = w.takeAlerts().map((a) => a.text).toList();
+      expect(texts, contains('Verbinding met cf1 verbroken'));
+
+      run(w, 2.5);
+      cf1 = w.state.drones.firstWhere((d) => d.id == 'cf1');
+      expect(cf1.mode, 'LOST');
+      texts += w.takeAlerts().map((a) => a.text).toList();
+      expect(texts.where((t) => RegExp(r'^Drone cf1 verloren, cf\d neemt over$').hasMatch(t)), hasLength(1));
+    });
+  });
 }

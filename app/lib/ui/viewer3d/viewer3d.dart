@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../data/data_source.dart';
+import '../../state/jury.dart';
 import '../../state/providers.dart';
 import '../../state/selection.dart';
 import 'viewer_host.dart';
@@ -114,6 +115,9 @@ class _Viewer3DState extends ConsumerState<Viewer3D> {
     _bind(ref.watch(dataSourceProvider));
     ref.listen(selectedTargetProvider, (_, id) => _send({'type': 'select', 'id': id}));
     ref.listen(routeFlashProvider, (_, id) => _send({'type': 'flash', 'droneId': id}));
+    ref.listen(ignitePingProvider, (_, ping) {
+      if (ping != null) _send({'type': 'ignite', 'cell': ping.cell});
+    });
     return ClipRRect(
       borderRadius: BorderRadius.circular(8),
       child: _host.build(context),

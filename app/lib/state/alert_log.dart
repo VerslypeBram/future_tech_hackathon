@@ -36,6 +36,9 @@ class AlertLogNotifier extends Notifier<List<LogEntry>> {
     state = [LogEntry(_next++, a, at ?? DateTime.now()), ...state.take(max - 1)];
   }
 
+  /// Fresh start (scenario reset).
+  void clear() => state = const [];
+
   void acknowledge(int id) {
     state = [
       for (final e in state) e.id == id ? LogEntry(e.id, e.alert, e.at, acknowledged: true) : e,
