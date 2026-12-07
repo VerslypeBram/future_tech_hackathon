@@ -24,6 +24,12 @@ builder.Services.AddSingleton<ICommandService, CommandService>();
 // Background loop (10 Hz sim tick -> SignalR "State" broadcast)
 builder.Services.AddHostedService<SimulationWorker>();
 
+// `dotnet run -- --mock`: one fake drone flying a loop so viewer/app can connect immediately
+if (args.Contains("--mock"))
+{
+    builder.Services.AddHostedService<MockDroneWorker>();
+}
+
 builder.Services.AddSignalR();
 
 // CORS: wide open for dev (SignalR needs AllowCredentials, so no AllowAnyOrigin)

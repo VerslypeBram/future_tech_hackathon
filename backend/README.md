@@ -9,6 +9,8 @@ cd backend
 dotnet run
 ```
 
+Mock-modus: `dotnet run -- --mock` laat 1 nep-drone (`cf1`) een rondje door de gang vliegen, zodat viewer/app direct data zien. In Visual Studio: profiel `Ignis.Backend (mock)`.
+
 Luistert op `http://0.0.0.0:5000` (ook bereikbaar vanaf tablet/drones op het LAN). CORS staat volledig open in Development.
 
 - REST: `GET /api/building`
