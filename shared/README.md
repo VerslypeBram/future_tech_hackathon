@@ -174,6 +174,22 @@ Het schema laat deze velden toe; backend en drones mogen ze negeren. Het grid bl
 - `stairs`: trappen om als treden te tekenen (de houten zittrap in het atrium, de trap naar -1).
 - `rooms[].void`: op de bovenverdiepingen is het atrium open (geen vloer).
 
+## Fouten (fault modes, #38)
+
+Alle nieuwe velden zijn optioneel: bestaande berichten blijven geldig. Voorbeeld: `samples/state_faults.json`.
+
+| Waar | Nieuw |
+|---|---|
+| `state.drones[].mode` | `EMERGENCY_LANDING` (landt zelf door fout, link of batterij), `FAULT` (aan de grond of hover, neemt geen taken aan), `CRASHED` (gevallen, uit de missie tot `reset`) |
+| `state.drones[].faults` | `string[]`, bv. `motor_m2`, `ranger_front`, `flow`, `temp_sensor`, `battery`. Leeg of afwezig = gezond |
+| `state.drones[].lastSeenMs` | ms sinds de laatste telemetry van deze drone |
+| `state.persons[].status` | `UNRESPONSIVE`: gevonden, maar volgt de escorte niet |
+| `telemetry.faults` | `string[]`: fouten die de drone zelf detecteert (zelfde strings als in `state`) |
+| `telemetry.ranger.*`, `telemetry.flowZ` | `null` als die sensor stuk is |
+| `command` | `{ "type": "inject_fault", "droneId": "cf1", "fault": "motor" }`, `fault` = `motor`, `ranger`, `flow`, `temp_sensor`, `battery_drain` of `battery_empty` (voor de jury en tests) |
+| `drone_cmd` | `{ "cmd": "inject_fault", "args": { "fault": "motor" } }` (backend naar drone) |
+| `alert.code` | `DRONE_FAULT`, `DRONE_LOST`, `NO_SAFE_EXIT`, `COMMAND_REJECTED`: clients reageren hierop zonder de tekst te parsen |
+
 ## Aannames
 
 - Bron: de officiële evacuatieplannen van The Penta (niveau -1 tot 3). Die plannen staan niet in de repo.

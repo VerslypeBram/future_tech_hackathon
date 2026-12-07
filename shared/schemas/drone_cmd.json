@@ -18,7 +18,8 @@
         "go_to",
         "land",
         "stop",
-        "set_led"
+        "set_led",
+        "inject_fault"
       ]
     },
     "args": {
@@ -47,6 +48,16 @@
         "rgb": {
           "type": "string",
           "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "fault": {
+          "enum": [
+            "motor",
+            "ranger",
+            "flow",
+            "temp_sensor",
+            "battery_drain",
+            "battery_empty"
+          ]
         }
       },
       "required": [],
@@ -143,6 +154,27 @@
           "args": {
             "required": [
               "rgb"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "cmd": {
+            "const": "inject_fault"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "args"
+        ],
+        "properties": {
+          "args": {
+            "required": [
+              "fault"
             ]
           }
         }
