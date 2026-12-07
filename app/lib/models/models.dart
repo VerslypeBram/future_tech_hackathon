@@ -68,6 +68,13 @@ class MapData {
   final List<List<int>> exits;
   final List<Dock> docks;
 
+  /// Optional drawing-only fields from the backend map (`outline`, `walls`,
+  /// `stairs`, `floor`, `originX`, `originY`), passed through untouched to the
+  /// 3D view; the app itself never reads them.
+  final Map<String, Object?> visual;
+
+  static const visualKeys = ['outline', 'walls', 'stairs', 'floor', 'originX', 'originY'];
+
   const MapData({
     required this.width,
     required this.height,
@@ -76,6 +83,7 @@ class MapData {
     this.rooms = const [],
     this.exits = const [],
     this.docks = const [],
+    this.visual = const {},
   });
 
   int cellAt(int cx, int cy) => cells[cy * width + cx];
@@ -98,6 +106,7 @@ class MapData {
         'rooms': [for (final r in rooms) r.toJson()],
         'exits': exits,
         'docks': [for (final d in docks) d.toJson()],
+        ...visual,
       };
 
   factory MapData.fromJson(Map<String, dynamic> j) => MapData(
@@ -112,6 +121,10 @@ class MapData {
         docks: ((j['docks'] as List?) ?? const [])
             .map((e) => Dock.fromJson(Map<String, dynamic>.from(e as Map)))
             .toList(),
+        visual: {
+          for (final k in visualKeys)
+            if (j[k] != null) k: j[k],
+        },
       );
 }
 
