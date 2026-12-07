@@ -334,6 +334,8 @@ class _Header extends StatelessWidget {
           IconTile(icon: Icons.fast_forward_outlined, tooltip: 'Mock: mappen overslaan', onPressed: onSkipMapping),
         ],
         const SizedBox(width: AppSpace.sm),
+        IconTile(icon: Icons.restart_alt, tooltip: 'Scenario resetten', onPressed: onReset),
+        const SizedBox(width: AppSpace.sm),
         IconTile(
           icon: Icons.settings_outlined,
           tooltip: 'Instellingen',
@@ -432,10 +434,11 @@ class _SidePanel extends StatelessWidget {
           segments: [
             (_Tab.drones, 'Drones', null),
             (_Tab.overview, 'Overzicht', null),
-            (_Tab.log, unread > 0 ? 'Log $unread' : 'Log', null),
+            (_Tab.log, 'Log', null),
           ],
           selected: tab,
           onChanged: onTab,
+          badges: {_Tab.log: unread},
         ),
         const SizedBox(height: AppSpace.md),
         Expanded(
@@ -450,14 +453,15 @@ class _SidePanel extends StatelessWidget {
   }
 }
 
-class _DroneList extends StatelessWidget {
+class _DroneList extends ConsumerWidget {
   final List<Drone> drones;
   final EdgeInsets padding;
 
   const _DroneList(this.drones, {this.padding = EdgeInsets.zero});
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final map = ref.watch(mapProvider).value;
     if (drones.isEmpty) {
       return Padding(padding: padding, child: Text('Geen drones', style: AppText.body));
     }
@@ -465,7 +469,11 @@ class _DroneList extends StatelessWidget {
       padding: padding,
       itemCount: drones.length,
       separatorBuilder: (_, _) => const SizedBox(height: AppSpace.md),
-      itemBuilder: (_, i) => DroneCard(drone: drones[i], trailing: CutLinkMenu(drones[i])),
+      itemBuilder: (_, i) => DroneCard(
+        drone: drones[i],
+        trailing: CutLinkMenu(drones[i]),
+        roomName: map != null && drones[i].mode == 'GUIDING_FIREFIGHTERS' ? doorRoomName(drones[i], map) : null,
+      ),
     );
   }
 }
@@ -748,6 +756,12 @@ class _AlarmBarState extends State<_AlarmBar> {
           Container(width: 8, height: 8, decoration: const BoxDecoration(color: Colors.white, shape: BoxShape.circle)),
           const SizedBox(width: AppSpace.sm),
           Text('$live drones live', style: AppText.label.copyWith(color: Colors.white)),
+          const SizedBox(width: AppSpace.sm),
+          IconButton(
+            icon: const Icon(Icons.restart_alt, color: Colors.white),
+            tooltip: 'Scenario resetten',
+            onPressed: widget.onReset,
+          ),
         ],
       ),
     );

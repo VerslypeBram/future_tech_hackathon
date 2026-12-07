@@ -13,7 +13,10 @@ class DroneCard extends StatelessWidget {
   /// *Cut link* there.
   final Widget? trailing;
 
-  const DroneCard({super.key, required this.drone, this.trailing});
+  /// Room whose door the drone is lighting (`GUIDING_FIREFIGHTERS`).
+  final String? roomName;
+
+  const DroneCard({super.key, required this.drone, this.trailing, this.roomName});
 
   /// Sensor thresholds: (warning from, critical from).
   static const tempLimits = (40.0, 60.0); // °C
@@ -28,7 +31,7 @@ class DroneCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final d = drone;
-    final mode = droneModeStyle(d.mode);
+    final mode = droneStyle(d);
     final temp = levelColor(d.sensors.tempC, tempLimits);
     final co = levelColor(d.sensors.coPpm, coLimits);
     return Card(
@@ -57,9 +60,26 @@ class DroneCard extends StatelessWidget {
                 ),
                 const SizedBox(width: AppSpace.sm),
                 StatusChip(label: mode.label, color: mode.color, icon: mode.icon),
-                ?trailing,
+                if (trailing != null) ...[const SizedBox(width: AppSpace.sm), trailing!],
               ],
             ),
+            if (d.mode == 'GUIDING_FIREFIGHTERS') ...[
+              const SizedBox(height: AppSpace.sm),
+              Row(
+                children: [
+                  Icon(Icons.local_fire_department, size: 16, color: AppColors.info),
+                  const SizedBox(width: AppSpace.xs),
+                  Flexible(
+                    child: Text(
+                      '${isDoorLit(d) ? 'Licht de deur van' : 'Vliegt naar de deur van'} ${roomName ?? 'een brandende ruimte'}',
+                      style: AppText.label.copyWith(color: AppColors.info),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ],
+              ),
+            ],
             const SizedBox(height: AppSpace.md),
             BatteryBar(d.battery),
             const SizedBox(height: AppSpace.md),

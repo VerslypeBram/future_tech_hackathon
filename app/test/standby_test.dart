@@ -189,7 +189,8 @@ void main() {
     await t.tap(find.text('Mappen starten'));
     await t.pump(const Duration(milliseconds: 300));
     expect(find.text('Karteren'), findsOneWidget);
-    expect(find.text('LOG 1'), findsOneWidget, reason: '"Mapping gestart" is unread in the log');
+    expect(find.text('LOG'), findsOneWidget);
+    expect(find.text('1'), findsOneWidget, reason: '"Mapping gestart" is unread: count badge next to Log');
 
     // Wait for the mapping flight to finish (mock time).
     for (var i = 0; i < 600 && find.text('Kaart wacht op goedkeuring').evaluate().isEmpty; i++) {
