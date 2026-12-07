@@ -14,7 +14,7 @@ from abc import ABC, abstractmethod
 
 import numpy as np
 
-from .dynamics import RigidBody, rotation_to_quat, rotation_to_rpy, rpy_to_rotation
+from .dynamics import RigidBody, cross3, rotation_to_quat, rotation_to_rpy, rpy_to_rotation
 from .params import DEFAULT_PARAMS, GRAVITY, INNER_RATE_HZ, OUTER_RATE_HZ, CrazyflieParams
 from .planner import PythonPlanner
 
@@ -274,16 +274,16 @@ class PythonFlightCore(FlightCore):
                 F[:2] *= max_h / horiz
             z_b = F / np.linalg.norm(F)
             x_c = np.array([math.cos(yaw_r), math.sin(yaw_r), 0.0])
-            y_b = np.cross(z_b, x_c)
+            y_b = cross3(z_b, x_c)
             y_b /= np.linalg.norm(y_b)
-            x_b = np.cross(y_b, z_b)
+            x_b = cross3(y_b, z_b)
             self._R_des = np.column_stack([x_b, y_b, z_b])
             self._thrust = float(F @ b.R[:, 2])
 
         R, Rd = b.R, self._R_des
         E = 0.5 * (Rd.T @ R - R.T @ Rd)
         e_R = np.array([E[2, 1], E[0, 2], E[1, 0]])
-        torque = -self._kR * e_R - self._kW * b.omega + np.cross(b.omega, b.J @ b.omega)
+        torque = -self._kR * e_R - self._kW * b.omega + cross3(b.omega, b.J @ b.omega)
         return b.mix(self._thrust, torque)
 
 
