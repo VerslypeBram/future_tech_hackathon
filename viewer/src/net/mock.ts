@@ -6,6 +6,8 @@
 //   ignite         fire in a cell of the ground floor (smoke drifts into the atrium, a gas leak follows);
 //                  a detector reached by fire or smoke goes off and sounds the alarm a few seconds later
 //   trigger_alarm  ground floor: cf1 scans the fire and escorts the trapped person out,
+//                  (drones never pass a closed door: they look through the glass next to it and
+//                  measure the air coming under it instead)
 //                  cf2 guides the firefighters in, cf3 inspects the facade; other floors search and return
 //   land_all, cut_link (droneId), reset
 // Drones off the ground floor carry a `floor` and their floor's scan goes in `knownByFloor` (mock-only extras).
@@ -13,6 +15,7 @@ import mapJson from '../../../shared/map.json';
 import { FLOORS, detectorsOf } from '../building';
 import { cellOf, demoFireCell, planPath, roomPoint } from './planner';
 import { MockHazards } from './mockHazards';
+import { placeDoors, type Door } from '../scene/doors';
 import { CELL, type Alert, type Command, type Drone, type DroneMode, type Hazard, type Person, type Phase, type Route, type SimMap, type SimState } from '../types';
 
 export interface Handlers {
@@ -172,10 +175,21 @@ class Script {
   final: DroneMode = 'DOCKED';
 }
 
-/** A closed tour over the rooms closest to this dock. */
-function buildTours(map: SimMap): Vec3[][] {
+/**
+ * A closed tour over the rooms closest to this dock, on the alarm plan: a room behind a
+ * closed door is looked into from in front of its door instead.
+ */
+function buildTours(plan: AlarmPlan): Vec3[][] {
+  const map = plan.map;
+  const reach = reachOf(map);
   const rooms = map.rooms.filter((r) => !OPEN_SPACES.has(r.id) && !r.id.startsWith('stair'));
-  const pts = rooms.map((r) => roomPoint(map, r)).filter((p): p is P2 => !!p);
+  const pts = rooms
+    .map((r) => roomPoint(map, r))
+    .filter((p): p is P2 => !!p && !!reach[cellOf(map, p[0], p[1])[1] * map.width + cellOf(map, p[0], p[1])[0]]);
+  for (const st of plan.stops) {
+    const [x, y] = cellOf(map, st.spot[0], st.spot[1]);
+    if (reach[y * map.width + x]) pts.push(st.spot);
+  }
   const docks = map.docks.slice(0, 3);
   const groups: P2[][] = docks.map(() => []);
   for (const p of pts) {
@@ -355,6 +369,102 @@ function closedCells(map: SimMap): number[] {
   closedCache.set(map, out);
   return out;
 }
+// ---------- doors during an alarm ----------
+
+/** In front of a closed door: where a drone hovers to look through the glass and sniff the air under it. */
+interface DoorStop {
+  door: Door;
+  /** hover point on the hallway side, in front of the glass, world meters */
+  spot: P2;
+  /** the room behind the door */
+  room: string | undefined;
+  roomName: string;
+  /** room cells seen through the glass (fire, smoke, persons) */
+  see: number[];
+  /** room cells whose air comes out under the door (heat, gas, smoke) */
+  sniff: number[];
+  /** room cells right behind the door: what the drone's sensors read */
+  air: number[];
+}
+interface AlarmPlan { map: SimMap; stops: DoorStop[] }
+
+const GLASS_RANGE = 10; // m, how far a drone sees into a room through the sidelight
+const SNIFF_RANGE = 4; // m, how far from the door the air that comes under it reaches
+
+/**
+ * The plan the drones fly on during an alarm: the flight map with every closed door shut (the
+ * same doors the viewer draws), and a stop in front of each closed door.
+ */
+const alarmCache = new WeakMap<SimMap, AlarmPlan>();
+export function alarmPlanOf(map: SimMap): AlarmPlan {
+  const hit = alarmCache.get(map);
+  if (hit) return hit;
+  const fm = flightMapOf(map);
+  const { width: W, cellSize: cs } = map;
+  const walls = (map.walls ?? []).map(([x1, y1, x2, y2]) => [[x1, y1], [x2, y2]] as [P2, P2]);
+  const { doors } = placeDoors(map, walls);
+  const cells = fm.cells.slice();
+  const am: SimMap = { ...fm, cells };
+  const roomOf = new Map<number, string>();
+  for (const r of map.rooms) for (const [x, y] of r.cells) roomOf.set(y * W + x, r.id);
+  const shut = doors.filter((d) => !d.open);
+  for (const d of shut) for (const i of d.cells) cells[i] = CELL.WALL;
+
+  const free = (p: P2) => {
+    const [x, y] = cellOf(am, p[0], p[1]);
+    return x >= 0 && y >= 0 && x < W && y < am.height && cells[y * W + x] === CELL.FLOOR;
+  };
+  const idx = (p: P2) => { const [x, y] = cellOf(am, p[0], p[1]); return y * W + x; };
+  const stops: DoorStop[] = [];
+  for (const d of shut) {
+    const at = (k: number, along = 0): P2 => [d.c[0] + d.n[0] * k + d.u[0] * along, d.c[1] + d.n[1] * k + d.u[1] * along];
+    const glass = d.side * (d.w / 2 + 0.2);
+    const spot = [at(-0.9, glass * 0.6), at(-1.2, glass * 0.6), at(-0.9), at(-1.5)].find(free);
+    const inside = [at(0.7, glass), at(0.7), at(1.0)].find(free);
+    if (!spot || !inside) continue;
+    const room = roomOf.get(idx(inside));
+    const r = map.rooms.find((x) => x.id === room);
+    const [ix, iy] = cellOf(am, inside[0], inside[1]);
+    const see: number[] = [], sniff: number[] = [], air: number[] = [];
+    for (const [x, y] of r?.cells ?? []) {
+      const i = y * W + x;
+      if (cells[i] === CELL.WALL || cells[i] === CELL.OUTSIDE) continue;
+      const dm = Math.hypot((x + 0.5) * cs - inside[0], (y + 0.5) * cs - inside[1]);
+      if (dm <= GLASS_RANGE && lineOfSight(am, ix, iy, x, y)) see.push(i);
+      if (dm <= SNIFF_RANGE) sniff.push(i);
+      if (dm <= 1.5) air.push(i);
+    }
+    stops.push({ door: d, spot, room, roomName: r?.name ?? 'een lokaal', see, sniff, air });
+  }
+  const plan = { map: am, stops };
+  alarmCache.set(map, plan);
+  return plan;
+}
+
+/** Cells a drone can reach from the docks on this plan. */
+const reachCache = new WeakMap<SimMap, Uint8Array>();
+export function reachOf(map: SimMap): Uint8Array {
+  const hit = reachCache.get(map);
+  if (hit) return hit;
+  const { width: W, height: H, cells } = map;
+  const walk = (i: number) => cells[i] === CELL.FLOOR || cells[i] === CELL.DOOR || cells[i] === CELL.EXIT;
+  const reach = new Uint8Array(W * H);
+  const st = map.docks.map((d) => { const [x, y] = cellOf(map, d.x, d.y); return y * W + x; }).filter((c) => c >= 0 && c < W * H && walk(c));
+  for (const c of st) reach[c] = 1;
+  while (st.length) {
+    const c = st.pop()!;
+    const x = c % W, y = (c - x) / W;
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const nx = x + dx, ny = y + dy, j = ny * W + nx;
+      if (nx < 0 || ny < 0 || nx >= W || ny >= H || reach[j] || !walk(j)) continue;
+      reach[j] = 1;
+      st.push(j);
+    }
+  }
+  reachCache.set(map, reach);
+  return reach;
+}
+
 const coverCache = new WeakMap<SimMap, P2[][]>();
 export function coverageRoutes(map: SimMap): P2[][] {
   const hit = coverCache.get(map);
@@ -505,7 +615,17 @@ export function startMock(h: Handlers): { stop: () => void; send: (cmd: Command)
   const drones: MockDrone[] = [];
   for (const m of [map, ...floors.filter((f) => f !== map)])
     for (const d of m.docks) drones.push({ id: `cf${drones.length + 1}`, floor: m.floor ?? 0, map: m, dock: [d.x, d.y, d.z], flight: null, battery: 0.95 - drones.length * 0.01 });
-  const tours = new Map(floors.map((m) => [m, buildTours(m)]));
+  const tours = new Map(floors.map((m) => [m, buildTours(alarmPlanOf(m))]));
+  const plan = alarmPlanOf(map);
+  const reachable = (p: P2) => { const [x, y] = cellOf(plan.map, p[0], p[1]); return !!reachOf(plan.map)[y * map.width + x]; };
+  /** the closed door to look through for a point that can't be reached: one into its room, nearest first */
+  const stopFor = (p: P2): DoorStop | undefined => {
+    const [x, y] = cellOf(map, p[0], p[1]);
+    const room = map.rooms.find((r) => r.cells.some(([cx, cy]) => cx === x && cy === y))?.id;
+    const d2 = (st: DoorStop) => Math.hypot(st.spot[0] - p[0], st.spot[1] - p[1]);
+    const into = plan.stops.filter((st) => st.room === room && reachable(st.spot)).sort((a, b) => d2(a) - d2(b));
+    return into[0] ?? plan.stops.filter((st) => reachable(st.spot)).sort((a, b) => d2(a) - d2(b))[0];
+  };
 
   // the trapped person, in the default fire room
   const fireRoom = map.rooms.filter((r) => r.id.startsWith('room')).sort((a, b) => b.cells.length - a.cells.length)[0];
@@ -524,6 +644,7 @@ export function startMock(h: Handlers): { stop: () => void; send: (cmd: Command)
   let landAll: { t: number; from: Map<string, { p: Vec3; yaw: number }> } | null = null;
   let firstFire = -1; // mock time of the first ignite
   let escort: Escort | null = null;
+  let personSeenAt = -1; // mock time the person was seen through a door's glass
   let person: Person = { id: 'p1', x: personPt[0], y: personPt[1], status: 'TRAPPED', discovered: false, priority: 1 };
   let guide: { t0: number; t1: number; path: P2[] } | null = null;
   const fired = new Set<string>();
@@ -555,6 +676,7 @@ export function startMock(h: Handlers): { stop: () => void; send: (cmd: Command)
     landAll = null;
     firstFire = -1;
     escort = null;
+    personSeenAt = -1;
     guide = null;
     person = { id: 'p1', x: personPt[0], y: personPt[1], status: 'TRAPPED', discovered: false, priority: 1 };
     fired.clear();
@@ -569,7 +691,7 @@ export function startMock(h: Handlers): { stop: () => void; send: (cmd: Command)
   const flying = (d: MockDrone, t: number) => !!d.flight && t < d.flight.t0 + d.flight.s.t;
 
   const start = (d: MockDrone, t: number, launchAt: number) => {
-    const s = new Script(d.map, d.dock);
+    const s = new Script(alarmPlanOf(d.map).map, d.dock);
     s.hold('DOCKED', launchAt).line('LAUNCHING', [d.dock[0], d.dock[1], FLY_Z], CLIMB);
     d.flight = { s, t0: t };
     return s;
@@ -615,16 +737,25 @@ export function startMock(h: Handlers): { stop: () => void; send: (cmd: Command)
     const firePt = cellPt(map, burning ? burning.cell : fc);
     const [d1, d2, d3] = drones.filter((d) => d.map === map);
     // cf1: scan the fire, find the person, escort them out, back to the dock
+    // a room behind a closed door is looked into through the glass next to the door instead
+    const fireStop = reachable(firePt) ? undefined : stopFor(firePt);
+    const personPt2: P2 = [person.x, person.y];
+    const personStop = reachable(personPt2) ? undefined : stopFor(personPt2);
     if (d1) {
       const s = start(d1, t, 0.3);
-      s.fly('SCANNING', firePt, 1.2, LED.scan).orbit('SCANNING', firePt, 0.9, 4, LED.scan);
-      if (person.status === 'TRAPPED') {
+      if (fireStop) s.fly('WINDOW_INSPECTION', fireStop.spot, 1.2, LED.window).hold('WINDOW_INSPECTION', 5, LED.window);
+      else s.fly('SCANNING', firePt, 1.2, LED.scan).orbit('SCANNING', firePt, 0.9, 4, LED.scan);
+      if (person.status === 'TRAPPED' && personStop) {
+        // can't get in: stay at the door as a beacon for the firefighters
+        if (personStop !== fireStop) s.fly('WINDOW_INSPECTION', personStop.spot, 1.0, LED.window);
+        s.hold('WINDOW_INSPECTION', 10, LED.window);
+      } else if (person.status === 'TRAPPED') {
         s.fly('SCANNING', [person.x, person.y], 0.8, LED.scan);
         const foundAt = t + s.t;
         s.hold('ESCORTING_PERSON', 2, LED.escort);
-        const exit = nearestExit(map, [person.x, person.y]);
+        const exit = nearestExit(plan.map, [person.x, person.y]);
         const escortT0 = t + s.t;
-        const path: Vec3[] = [s.pos, ...planPath(map, [person.x, person.y], exit).map(([x, y]) => [x, y, FLY_Z] as Vec3)];
+        const path: Vec3[] = [s.pos, ...planPath(plan.map, [person.x, person.y], exit).map(([x, y]) => [x, y, FLY_Z] as Vec3)];
         s.fly('ESCORTING_PERSON', exit, ESCORT_SPEED, LED.escort);
         escort = { t0: t, foundAt, escortT0, escortT1: t + s.t, path, exit };
         s.hold('ESCORTING_PERSON', 2.5, LED.escort);
@@ -634,11 +765,13 @@ export function startMock(h: Handlers): { stop: () => void; send: (cmd: Command)
     // cf2: lead the firefighters from the exit closest to the fire
     if (d2) {
       const s = start(d2, t, 1.2);
-      const fireExit = nearestExit(map, firePt);
+      // to the fire, or to the closed door in front of it (the firefighters open it themselves)
+      const goal = fireStop?.spot ?? firePt;
+      const fireExit = nearestExit(plan.map, goal);
       s.fly('GUIDING_FIREFIGHTERS', fireExit, 1.2, LED.guide).hold('GUIDING_FIREFIGHTERS', 3, LED.guide);
       const g0 = t + s.t;
-      const path = planPath(map, fireExit, firePt);
-      s.fly('GUIDING_FIREFIGHTERS', firePt, 0.8, LED.guide);
+      const path = planPath(plan.map, fireExit, goal);
+      s.fly('GUIDING_FIREFIGHTERS', goal, 0.8, LED.guide);
       guide = { t0: g0, t1: t + s.t, path };
       s.hold('GUIDING_FIREFIGHTERS', 4, LED.guide);
       goHome(s, d2);
@@ -684,7 +817,7 @@ export function startMock(h: Handlers): { stop: () => void; send: (cmd: Command)
 
   const personAt = (t: number): Person => {
     const e = escort;
-    if (!e) return person;
+    if (!e) return personSeenAt >= 0 && t >= personSeenAt && !person.discovered ? { ...person, discovered: true } : person;
     const discovered = person.discovered || t > e.foundAt;
     if (t < e.escortT0) return { ...person, discovered };
     if (t < e.escortT1 + 1.5) {
@@ -745,7 +878,36 @@ export function startMock(h: Handlers): { stop: () => void; send: (cmd: Command)
     }
     lastT = t;
     hz.advance(dt);
-    hz.detect(list.filter((d) => d.floor === undefined));
+    // drones see and smell only what no wall or closed door hides...
+    const live = list.filter((d) => d.floor === undefined);
+    hz.detect(live, (x0, y0, x1, y1) => lineOfSight(plan.map, x0, y0, x1, y1));
+    // ...but in front of a closed door they look through the glass next to it, and measure
+    // the air that comes out under it
+    const pc = cellOf(map, person.x, person.y), personCell = pc[1] * map.width + pc[0];
+    list.forEach((d, i) => {
+      if (d.floor !== undefined || d.mode === 'DOCKED' || d.mode === 'LANDED' || d.mode === 'LOST') return;
+      const st = plan.stops.find((x) => Math.hypot(x.spot[0] - d.x, x.spot[1] - d.y) < 0.7);
+      const c = cellOf(map, d.x, d.y);
+      const here: number[] = [];
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) here.push((c[1] + dy) * map.width + c[0] + dx);
+      // at a door it measures the air from under it: the strongest of what drifts out of the room
+      const m = hz.sample(st ? [...here, ...st.sniff] : here);
+      const tempC = Math.round(21 + m.heat * 80 + m.smoke * 25), coPpm = Math.round(m.gas * 300 + m.smoke * 60);
+      list[i] = { ...d, sensors: { tempC, coPpm } };
+      if (!st) return;
+      hz.reveal(st.see, ['fire', 'smoke']);
+      hz.reveal(st.sniff, ['heat', 'gas', 'smoke']);
+      if (st.see.includes(personCell) && person.status === 'TRAPPED' && personSeenAt < 0) personSeenAt = t;
+      const seen = hz.hazards().some((x) => x.type === 'fire' && st.see.includes(x.cell[1] * map.width + x.cell[0]));
+      const sawPerson = st.see.includes(personCell) && person.status === 'TRAPPED';
+      if (!seen && !sawPerson && tempC < 30 && coPpm < 10) return; // nothing behind this door
+      const found = [seen && 'brand', sawPerson && 'een persoon'].filter(Boolean).join(' en ') || 'rook';
+      once(`door-${st.door.cells[0]}`, {
+        level: seen || sawPerson ? 'critical' : 'warning',
+        text: `${d.id} ziet ${found} door het glas naast de gesloten deur van ${st.roomName}: ${tempC} °C, ${coPpm} ppm CO onder de deur`,
+        targetId: d.id,
+      });
+    });
     const hazards: Hazard[] = hz.hazards();
     // ceiling detectors: fire or thick smoke in their cell sets them off; the first one starts the alarm countdown
     const hot = new Set<number>();
@@ -762,7 +924,11 @@ export function startMock(h: Handlers): { stop: () => void; send: (cmd: Command)
       alarmAt = -1;
       if (phase !== 'ALARM' && !landAll) startAlarm(t);
     }
-    if (hazards.some((x) => x.type === 'fire' && x.discovered)) once('fire', { level: 'critical', text: `Brand gedetecteerd in ${fireRoom?.name ?? 'het gebouw'}` });
+    const seenFire = hazards.find((x) => x.type === 'fire' && x.discovered);
+    if (seenFire) {
+      const r = map.rooms.find((q) => q.cells.some(([x, y]) => x === seenFire.cell[0] && y === seenFire.cell[1]));
+      once('fire', { level: 'critical', text: `Brand gedetecteerd in ${r?.name ?? 'het gebouw'}` });
+    }
 
     person = personAt(t);
     if (person.discovered) once('person', { level: 'critical', text: `Persoon gevonden in ${fireRoom?.name ?? 'het gebouw'}`, targetId: 'p1' });

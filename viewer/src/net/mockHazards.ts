@@ -73,8 +73,11 @@ export class MockHazards {
     if (this.open[i] && this.fire[i] < intensity) this.fire[i] = intensity;
   }
 
-  /** Marks everything within sensor range of a flying drone as discovered (no line of sight check). */
-  detect(drones: Drone[]) {
+  /**
+   * Marks everything within sensor range of a flying drone as discovered. `canSee` (grid cells)
+   * says whether the drone can see or smell a cell: walls and closed doors stop it.
+   */
+  detect(drones: Drone[], canSee?: (x0: number, y0: number, x1: number, y1: number) => boolean) {
     const r = Math.ceil(SENSOR_RANGE / this.map.cellSize);
     for (const d of drones) {
       if (d.mode === 'DOCKED' || d.mode === 'LANDED' || d.mode === 'LOST') continue;
@@ -82,6 +85,7 @@ export class MockHazards {
       for (let y = Math.max(0, dcy - r); y <= Math.min(this.H - 1, dcy + r); y++)
         for (let x = Math.max(0, dcx - r); x <= Math.min(this.W - 1, dcx + r); x++) {
           if (Math.hypot(x - dcx, y - dcy) > r) continue;
+          if (canSee && !canSee(dcx, dcy, x, y)) continue;
           const i = y * this.W + x;
           if (this.fire[i] > 0) this.found[0][i] = 1;
           if (this.smoke[i] >= MIN) this.found[1][i] = 1;
@@ -89,6 +93,26 @@ export class MockHazards {
           if (this.gas[i] >= MIN) this.found[3][i] = 1;
         }
     }
+  }
+
+  /** Marks these hazard kinds in these cells as discovered, where present (a look through a door's glass). */
+  reveal(cells: number[], kinds: readonly (typeof TYPES)[number][]) {
+    const fields = [this.fire, this.smoke, this.heat, this.gas];
+    for (const k of kinds) {
+      const t = TYPES.indexOf(k);
+      for (const i of cells) if (fields[t][i] >= (t === 0 || t === 2 ? 1e-3 : MIN)) this.found[t][i] = 1;
+    }
+  }
+
+  /** The strongest heat, gas and smoke in these cells: what a drone measures there. */
+  sample(cells: number[]): { heat: number; gas: number; smoke: number } {
+    let heat = 0, gas = 0, smoke = 0;
+    for (const i of cells) {
+      heat = Math.max(heat, this.heat[i]);
+      gas = Math.max(gas, this.gas[i]);
+      smoke = Math.max(smoke, this.smoke[i]);
+    }
+    return { heat, gas, smoke };
   }
 
   advance(dt: number) {
