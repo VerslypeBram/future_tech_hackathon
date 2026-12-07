@@ -1,4 +1,5 @@
 using FireDrone.Backend.Config;
+using FireDrone.Backend.Endpoints;
 using FireDrone.Backend.Hubs;
 using FireDrone.Backend.Interfaces;
 using FireDrone.Backend.Repositories;
@@ -6,6 +7,9 @@ using FireDrone.Backend.Services;
 using FireDrone.Backend.Workers;
 
 var builder = WebApplication.CreateBuilder(args);
+
+// Kestrel: reachable from tablet / drone layer on the LAN
+builder.WebHost.UseUrls("http://0.0.0.0:5000");
 
 builder.Services.Configure<SimulationOptions>(builder.Configuration.GetSection("Simulation"));
 
@@ -18,9 +22,10 @@ builder.Services.AddSingleton<IRoutingService, RoutingService>();
 // Background loop (sim tick -> SignalR broadcast)
 builder.Services.AddHostedService<SimulationWorker>();
 
-builder.Services.AddControllers();
 builder.Services.AddSignalR();
-builder.Services.AddCors(o => o.AddDefaultPolicy(p => p
+
+// CORS: wide open for dev (SignalR needs AllowCredentials, so no AllowAnyOrigin)
+builder.Services.AddCors(o => o.AddPolicy("DevOpen", p => p
     .SetIsOriginAllowed(_ => true)
     .AllowAnyHeader()
     .AllowAnyMethod()
@@ -28,8 +33,14 @@ builder.Services.AddCors(o => o.AddDefaultPolicy(p => p
 
 var app = builder.Build();
 
-app.UseCors();
-app.MapControllers();
+if (app.Environment.IsDevelopment())
+{
+    app.UseCors("DevOpen");
+}
+
+// Endpoints (Minimal API)
+app.MapGet("/", () => "FireDrone backend running");
+app.MapBuildingEndpoints();
 app.MapHub<SimulationHub>("/hubs/simulation");
 
 app.Run();

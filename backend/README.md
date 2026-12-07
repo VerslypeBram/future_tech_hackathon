@@ -1,4 +1,4 @@
-# Backend (ASP.NET Core + SignalR)
+# Backend (ASP.NET Core Minimal API + SignalR)
 
 Single source of truth voor gebouw, brand, personen, routing en detectie.
 
@@ -9,6 +9,8 @@ cd backend
 dotnet run
 ```
 
+Luistert op `http://0.0.0.0:5000` (ook bereikbaar vanaf tablet/drones op het LAN). CORS staat volledig open in Development.
+
 - REST: `GET /api/building`
 - SignalR hub: `/hubs/simulation`
 
@@ -16,7 +18,7 @@ dotnet run
 
 | Map | Wat hoort erin |
 |---|---|
-| `Controllers/` | REST-endpoints (gebouw ophalen, scenario starten, "Kaart goedkeuren") |
+| `Endpoints/` | Minimal API endpoints per onderwerp (`MapBuildingEndpoints()`, later scenario, "Kaart goedkeuren") |
 | `Hubs/` | SignalR hub(s): realtime state naar viewer + tablet, telemetrie van drones, "Land all" |
 | `Services/` | Domeinlogica: routing (A*), brand/rook-verspreiding, detectie, scenario-fases |
 | `Repositories/` | In-memory opslag van de state (gebouw, drones, brand, personen) |
@@ -35,4 +37,5 @@ dotnet run
 ## Afspraken
 
 - Nieuwe logica: interface in `Interfaces/`, implementatie in `Services/` of `Repositories/`, registreren in `Program.cs`.
+- Nieuwe REST-route: static class in `Endpoints/` met een `Map...Endpoints()` extension, aanroepen in `Program.cs`.
 - Gedeelde berichtformaten met viewer/app/drones komen ook in `/shared`.
