@@ -74,6 +74,7 @@ public class Scenario
     public void Reset()
     {
         World.ClearHazards();
+        World.ClearKnown();
         World.Phase = Phase.PreMapping;
         PlacePersons();
         Hazards.Reset();
