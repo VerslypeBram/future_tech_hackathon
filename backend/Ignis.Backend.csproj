@@ -7,12 +7,10 @@
     <RootNamespace>Ignis.Backend</RootNamespace>
   </PropertyGroup>
 
-  <ItemGroup>
-    <!-- The test project lives in a subfolder; keep it out of this project's compilation -->
-    <Compile Remove="tests/**" />
-    <EmbeddedResource Remove="tests/**" />
-    <None Remove="tests/**" />
-  </ItemGroup>
+  <PropertyGroup>
+    <!-- The test project lives in a subfolder; keep all of it (code, json, bin/obj) out of this project -->
+    <DefaultItemExcludes>$(DefaultItemExcludes);tests/**</DefaultItemExcludes>
+  </PropertyGroup>
 
   <ItemGroup>
     <!-- Fallback map, compiled into the dll (used when shared/map.json is missing) -->
