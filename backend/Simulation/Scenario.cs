@@ -12,12 +12,12 @@ public class Scenario
 {
     public const string PersonId = "p1";
 
-    public Scenario(MapDto map, int seed)
+    public Scenario(MapDto map, int seed, HazardOptions? hazardOptions = null)
     {
         Map = map;
         Seed = seed;
         World = new World(map);
-        Hazards = new HazardSimulation(World, seed);
+        Hazards = new HazardSimulation(World, seed, hazardOptions);
 
         var room3 = FindRoom(map, "room3", "lokaal 3");
         // the fire starts in the lab; a map without one (e.g. the real building) uses the classroom farthest from room 3

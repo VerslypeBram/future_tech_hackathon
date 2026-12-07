@@ -26,7 +26,8 @@ public class World : IGrid
         Width = map.Width;
         Height = map.Height;
         CellSize = map.CellSize;
-        _cells = map.Cells.Select(c => (CellType)c).ToArray();
+        // Outside (5) is solid for the simulation: it cannot be walked, flown or seen through, and it is not part of the mappable building
+        _cells = map.Cells.Select(c => (CellType)c == CellType.Outside ? CellType.Wall : (CellType)c).ToArray();
 
         foreach (var type in HazardTypes)
         {
@@ -91,6 +92,9 @@ public class World : IGrid
 
     /// <summary>Fraction 0..1 of the mappable cells that have been seen.</summary>
     public double Coverage => MappableCount == 0 ? 0 : (double)_knownMappable / MappableCount;
+
+    /// <summary>Part of the building a ranger can ever see (open cells + the walls next to them).</summary>
+    public bool IsMappable(int cx, int cy) => InBounds(cx, cy) && _mappable[Index(cx, cy)];
 
     public bool IsKnown(int cx, int cy) => InBounds(cx, cy) && _known.Contains(Index(cx, cy));
 
