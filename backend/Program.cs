@@ -74,3 +74,6 @@ app.MapHub<SimulationHub>("/hub");
 app.MapDroneEndpoints();
 
 app.Run();
+
+// Needed for WebApplicationFactory<Program> in the test project
+public partial class Program { }

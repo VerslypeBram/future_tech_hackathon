@@ -46,7 +46,7 @@ public class DroneSocketHandler
             if (socket.State is WebSocketState.Open or WebSocketState.CloseReceived)
             {
                 try { await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, null, CancellationToken.None); }
-                catch (WebSocketException) { }
+                catch (Exception ex) when (ex is WebSocketException or ObjectDisposedException or IOException) { }
             }
         }
     }
