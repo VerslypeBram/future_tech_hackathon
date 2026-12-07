@@ -1,4 +1,6 @@
+import 'package:drone_app/data/mock_source.dart';
 import 'package:drone_app/main.dart';
+import 'package:drone_app/models/models.dart';
 import 'package:drone_app/state/providers.dart';
 import 'package:drone_app/ui/home_screen.dart';
 import 'package:drone_app/ui/settings_screen.dart';
@@ -43,7 +45,11 @@ void main() {
   for (final size in sizes) {
     testWidgets('emergency view has no overflow at ${size.width.toInt()}x${size.height.toInt()}', (t) async {
       await pumpApp(t, size, const HomeScreen(threeD: Placeholder()));
-      // The mock starts the fire after 8 s; let drones find persons too.
+      final c = ProviderScope.containerOf(t.element(find.byType(HomeScreen)));
+      final src = c.read(dataSourceProvider) as MockDataSource;
+      src.skipToReady();
+      await src.send(const Command('trigger_alarm'));
+      // Let the drones find the persons too.
       for (var i = 0; i < 40; i++) {
         await t.pump(const Duration(milliseconds: 500));
       }

@@ -1,0 +1,110 @@
+import 'package:flutter/material.dart';
+
+import '../../models/models.dart';
+import '../labels.dart';
+import '../theme/theme.dart';
+import 'ds_widgets.dart';
+
+/// §6.8 Drone card: name + mode chip, battery bar, link status and sensors.
+class DroneCard extends StatelessWidget {
+  final Drone drone;
+
+  /// Slot at the end of the header row (§6.3 `⋯` overflow); #20 puts
+  /// *Cut link* there.
+  final Widget? trailing;
+
+  const DroneCard({super.key, required this.drone, this.trailing});
+
+  /// Sensor thresholds: (warning from, critical from).
+  static const tempLimits = (40.0, 60.0); // °C
+  static const coLimits = (35.0, 100.0); // ppm
+
+  static Color levelColor(double v, (double, double) limits) => v >= limits.$2
+      ? AppColors.critical
+      : v >= limits.$1
+          ? AppColors.warning
+          : AppColors.inkSecondary;
+
+  @override
+  Widget build(BuildContext context) {
+    final d = drone;
+    final mode = droneModeStyle(d.mode);
+    final temp = levelColor(d.sensors.tempC, tempLimits);
+    final co = levelColor(d.sensors.coPpm, coLimits);
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(AppSpace.lg),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.baseline,
+                    textBaseline: TextBaseline.alphabetic,
+                    children: [
+                      Flexible(
+                        child: Text(droneName(d.id), style: AppText.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+                      ),
+                      if (droneName(d.id) != d.id) ...[
+                        const SizedBox(width: AppSpace.sm),
+                        Text(d.id, style: AppText.label.copyWith(color: AppColors.inkTertiary)),
+                      ],
+                    ],
+                  ),
+                ),
+                const SizedBox(width: AppSpace.sm),
+                StatusChip(label: mode.label, color: mode.color, icon: mode.icon),
+                ?trailing,
+              ],
+            ),
+            const SizedBox(height: AppSpace.md),
+            BatteryBar(d.battery),
+            const SizedBox(height: AppSpace.md),
+            Wrap(
+              spacing: AppSpace.lg,
+              runSpacing: AppSpace.sm,
+              children: [
+                d.linkOk
+                    ? const _Reading(Icons.wifi, 'Verbonden', AppColors.success)
+                    : const _Reading(Icons.wifi_off, 'Geen verbinding', AppColors.critical),
+                _Reading(
+                  temp == AppColors.inkSecondary ? Icons.thermostat : Icons.warning_amber_rounded,
+                  '${d.sensors.tempC.round()} °C',
+                  temp,
+                ),
+                _Reading(
+                  co == AppColors.inkSecondary ? Icons.cloud_outlined : Icons.warning_amber_rounded,
+                  '${d.sensors.coPpm.round()} ppm CO',
+                  co,
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _Reading extends StatelessWidget {
+  final IconData icon;
+  final String text;
+  final Color color;
+
+  const _Reading(this.icon, this.text, this.color);
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(icon, size: 16, color: color),
+        const SizedBox(width: AppSpace.xs),
+        Text(text, style: AppText.label.copyWith(color: color, fontFeatures: const [FontFeature.tabularFigures()])),
+      ],
+    );
+  }
+}

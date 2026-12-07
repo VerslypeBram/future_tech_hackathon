@@ -1,31 +1,48 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:pointer_interceptor/pointer_interceptor.dart';
 
 import '../data/data_source.dart';
+import '../data/mock_source.dart';
 import '../models/models.dart';
 import '../state/providers.dart';
+import '../state/alert_log.dart';
 import 'floorplan_view.dart';
+import 'labels.dart';
 import 'settings_screen.dart';
 import 'theme/theme.dart';
 import 'viewer3d/viewer3d.dart';
+import 'widgets/action_bar.dart';
+import 'widgets/alerts.dart';
+import 'widgets/drone_card.dart';
 import 'widgets/ds_widgets.dart';
+import 'widgets/overview.dart';
 
 enum _Dim { threeD, twoD }
+
+/// Phone tabs; the tablet side panel uses the last three.
+enum _Tab { map, drones, overview, log }
 
 const _standbyPhases = {'PRE_MAPPING', 'MAPPING', 'MAPPING_COMPLETE', 'READY_FOR_EMERGENCY'};
 
 /// Home screen with the two faces from the design system (§7):
 /// **Standby** dashboard and full-bleed **Emergency** view, switched on
-/// `state.phase`. The building view stays at the same place in the widget
-/// tree in both modes, so the 3D page (and its point cloud) is never rebuilt.
+/// `state.phase`. The building view keeps one [GlobalKey] while the layout
+/// around it changes, so the 3D page (and its point cloud) is never rebuilt.
+///
+/// Tablet (≥ [wideFrom]): map with a side panel (Drones / Overzicht / Log).
+/// Phone or portrait: a bottom tab bar (Kaart / Drones / Overzicht / Log).
 class HomeScreen extends ConsumerStatefulWidget {
   /// The 3D view; replaceable in widget tests (no WebView there).
   final Widget? threeD;
 
   const HomeScreen({super.key, this.threeD});
+
+  static const wideFrom = 900.0;
+  static const panelWidth = 340.0;
 
   @override
   ConsumerState<HomeScreen> createState() => _HomeScreenState();
@@ -34,8 +51,41 @@ class HomeScreen extends ConsumerStatefulWidget {
 class _HomeScreenState extends ConsumerState<HomeScreen> {
   _Dim _dim = _Dim.threeD;
   ViewMode _mode = ViewMode.model;
+  final _buildingKey = GlobalKey(debugLabel: 'building');
 
-  void _send(Command cmd) => ref.read(dataSourceProvider).send(cmd);
+  /// Map fills the whole screen (standby chrome hidden, Android immersive).
+  bool _fullscreen = false;
+
+  _Tab _tab = _Tab.map; // phone
+  _Tab _panelTab = _Tab.drones; // tablet side panel
+  int _seenLog = 0; // newest log entry id that was on screen
+  bool _wasEmergency = false;
+
+  void _setFullscreen(bool on) {
+    setState(() => _fullscreen = on);
+    SystemChrome.setEnabledSystemUIMode(on ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge);
+  }
+
+  @override
+  void dispose() {
+    if (_fullscreen) SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    super.dispose();
+  }
+
+  /// Feedback on success or refusal comes back from the backend as an
+  /// `Alert`; only a failed send (no connection) is reported here.
+  Future<void> _send(Command cmd) async {
+    try {
+      await ref.read(dataSourceProvider).send(cmd);
+    } catch (_) {
+      ref.read(alertLogProvider.notifier).push(const Alert(level: 'warning', text: 'Niet verzonden: geen verbinding'));
+    }
+  }
+
+  void _skipMapping() {
+    final src = ref.read(dataSourceProvider);
+    if (src is MockDataSource) src.skipToReady();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -43,20 +93,42 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     final state = ref.watch(stateProvider).value;
     final map = ref.watch(mapProvider).value;
     final emergency = state != null && !_standbyPhases.contains(state.phase);
+    final wide = MediaQuery.sizeOf(context).width >= HomeScreen.wideFrom;
+    final pad = MediaQuery.sizeOf(context).width < 600 ? AppSpace.lg : AppSpace.xl;
+    final phase = phaseStyle(state?.phase, coverage: state?.coverage ?? 0);
+    final drones = state?.drones ?? const <Drone>[];
 
-    ref.listen(alertStreamProvider, (_, next) {
-      if (next case AsyncData(:final value)) _showAlert(value, emergency: emergency);
-    });
+    // What is on screen.
+    final standby = !emergency && !_fullscreen; // header + action bar
+    final panel = wide && standby; // tablet side panel
+    final tabs = !wide && !_fullscreen; // phone tab bar
+    if (emergency && !_wasEmergency) _tab = _Tab.map; // alarm → show the map
+    _wasEmergency = emergency;
+    final tab = _fullscreen ? _Tab.map : _tab;
+
+    // Log badge: entries newer than the last ones that were on screen.
+    final log = ref.watch(alertLogProvider);
+    final logVisible = panel ? _panelTab == _Tab.log : !wide && tab == _Tab.log;
+    if (logVisible && log.isNotEmpty) _seenLog = log.first.id;
+    final unread = log.where((e) => e.id > _seenLog).length;
 
     final building = _BuildingPanel(
+      key: _buildingKey,
       emergency: emergency,
+      fullBleed: !panel,
       toolbar: _Toolbar(
         dim: _dim,
         mode: _mode,
         onDim: (d) => setState(() => _dim = d),
         onMode: (m) => setState(() => _mode = m),
+        fullscreen: emergency ? null : _fullscreen,
+        onFullscreen: () => _setFullscreen(!_fullscreen),
       ),
-      overlay: emergency ? _KpiChips(state: state) : null,
+      overlay: emergency
+          ? _KpiChips(state: state)
+          : _fullscreen
+              ? Align(alignment: Alignment.bottomLeft, child: StatusChip(label: phase.label, color: phase.color, icon: phase.icon))
+              : null,
       child: IndexedStack(
         index: _dim.index,
         sizing: StackFit.expand,
@@ -66,6 +138,46 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         ],
       ),
     );
+
+    final Widget body;
+    if (wide) {
+      body = AnimatedPadding(
+        duration: AppMotion.modeSwitch,
+        curve: Curves.easeInOutCubic,
+        padding: panel ? EdgeInsets.fromLTRB(pad, 0, pad, AppSpace.md) : EdgeInsets.zero,
+        child: panel
+            ? Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Expanded(child: building),
+                  const SizedBox(width: AppSpace.md),
+                  SizedBox(
+                    width: HomeScreen.panelWidth,
+                    child: _SidePanel(
+                      tab: _panelTab,
+                      unread: unread,
+                      onTab: (t) => setState(() => _panelTab = t),
+                      drones: drones,
+                      overview: OverviewPanel(state: state, map: map),
+                    ),
+                  ),
+                ],
+              )
+            : building,
+      );
+    } else {
+      final inset = EdgeInsets.all(pad);
+      body = IndexedStack(
+        index: tab.index,
+        sizing: StackFit.expand,
+        children: [
+          building,
+          _DroneList(drones, padding: inset),
+          OverviewPanel(state: state, map: map, padding: inset),
+          EventLog(padding: inset),
+        ],
+      );
+    }
 
     return Scaffold(
       backgroundColor: emergency ? AppColors.canvasEmergency : AppColors.canvas,
@@ -79,105 +191,68 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
               switchOutCurve: Curves.easeInOutCubic,
               child: emergency
                   ? _AlarmBar(key: const ValueKey('alarm'), state: state, map: map)
-                  : Padding(
-                      key: const ValueKey('standby'),
-                      padding: const EdgeInsets.fromLTRB(AppSpace.xl, AppSpace.lg, AppSpace.xl, 0),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          _Header(
-                            phase: state?.phase,
-                            status: status,
-                            onCommand: _send,
+                  : !standby
+                      ? const SizedBox(key: ValueKey('fullscreen'), width: double.infinity)
+                      : Padding(
+                          key: ValueKey('standby-$wide'),
+                          padding: EdgeInsets.fromLTRB(pad, AppSpace.md, pad, wide ? 0 : AppSpace.md),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              _Header(
+                                phase: phase,
+                                status: status,
+                                onCommand: _send,
+                                onSkipMapping: _skipMapping,
+                              ),
+                              // Phone: the KPIs live in the Overzicht tab.
+                              if (wide) ...[
+                                const SizedBox(height: AppSpace.md),
+                                _StandbyStats(state: state, map: map),
+                                const SizedBox(height: AppSpace.md),
+                              ],
+                            ],
                           ),
-                          const SizedBox(height: AppSpace.lg),
-                          _StandbyStats(state: state, map: map),
-                          const SizedBox(height: AppSpace.md),
-                        ],
-                      ),
-                    ),
+                        ),
             ),
-            Expanded(
-              child: AnimatedPadding(
-                duration: AppMotion.modeSwitch,
-                curve: Curves.easeInOutCubic,
-                padding: emergency
-                    ? EdgeInsets.zero
-                    : const EdgeInsets.fromLTRB(AppSpace.xl, 0, AppSpace.xl, AppSpace.xl),
-                child: building,
-              ),
+            CriticalBanner(padding: emergency || !standby ? AppSpace.xl : pad),
+            Expanded(child: body),
+            AnimatedSize(
+              duration: AppMotion.modeSwitch,
+              curve: Curves.easeInOutCubic,
+              child: standby
+                  ? StandbyActionBar(phase: state?.phase, coverage: state?.coverage ?? 0, onCommand: _send)
+                  : const SizedBox(width: double.infinity),
             ),
+            if (tabs) _BottomTabs(selected: tab, unread: unread, onChanged: (t) => setState(() => _tab = t)),
           ],
         ),
       ),
     );
   }
-
-  void _showAlert(Alert a, {required bool emergency}) {
-    final (color, icon) = switch (a.level) {
-      'critical' => (AppColors.critical, Icons.warning_amber_rounded),
-      'warning' => (AppColors.warning, Icons.change_history),
-      _ => (AppColors.info, Icons.info_outline),
-    };
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(
-        backgroundColor: AppColors.surface,
-        // Above the floating KPI chips in the emergency view.
-        margin: EdgeInsets.fromLTRB(AppSpace.xl, 0, AppSpace.xl, emergency ? 88 : AppSpace.xl),
-        duration: const Duration(seconds: 4),
-        shape: RoundedRectangleBorder(
-          borderRadius: AppRadius.card,
-          side: BorderSide(color: color, width: 1),
-        ),
-        content: Row(
-          children: [
-            Icon(icon, color: color),
-            const SizedBox(width: AppSpace.md),
-            Expanded(child: Text(a.text, style: AppText.bodyStrong.copyWith(color: AppColors.ink))),
-          ],
-        ),
-      ));
-  }
 }
 
 // --- standby -----------------------------------------------------------------
 
-String _phaseLine(String? phase) => switch (phase) {
-      'PRE_MAPPING' => 'Nog niet gekarteerd',
-      'MAPPING' => 'Kartering bezig',
-      'MAPPING_COMPLETE' => 'Kaart wacht op goedkeuring',
-      'READY_FOR_EMERGENCY' => 'Klaar voor noodgeval',
-      null => 'Wachten op data',
-      _ => phase,
-    };
-
 class _Header extends StatelessWidget {
-  final String? phase;
+  final StatusStyle phase;
   final ConnectionStatus? status;
   final void Function(Command) onCommand;
+  final VoidCallback onSkipMapping;
 
-  const _Header({required this.phase, required this.status, required this.onCommand});
+  const _Header({required this.phase, required this.status, required this.onCommand, required this.onSkipMapping});
 
   @override
   Widget build(BuildContext context) {
     return Row(
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(_phaseLine(phase).toUpperCase(), style: AppText.overline, maxLines: 1, overflow: TextOverflow.ellipsis),
-              Text('STANDBY', style: AppText.headline, maxLines: 1, overflow: TextOverflow.ellipsis),
-            ],
-          ),
-        ),
+        Expanded(child: PhaseBanner(phase)),
         const SizedBox(width: AppSpace.md),
         _ConnectionChip(status),
         if (status == ConnectionStatus.mock) ...[
           const SizedBox(width: AppSpace.sm),
-          _MockMenu(onCommand: onCommand),
+          _MockMenu(onCommand: onCommand, onSkipMapping: onSkipMapping),
         ],
         const SizedBox(width: AppSpace.sm),
         IconTile(
@@ -231,7 +306,7 @@ class _StandbyStats extends StatelessWidget {
       StatItem(
         icon: Icons.flight_outlined,
         value: '$docked/${drones.length}',
-        label: 'Drones gedockt',
+        label: 'Gedockt',
       ),
       StatItem(
         icon: Icons.layers_outlined,
@@ -250,22 +325,24 @@ class _StandbyStats extends StatelessWidget {
   }
 }
 
-/// Scenario controls for mock mode only (the real buttons come in #18/#20).
+/// Scenario shortcuts for mock mode only (the real buttons are in the action
+/// bar; Land all and Reset get their own controls in #20).
 class _MockMenu extends StatelessWidget {
-  final void Function(Command) onCommand;
+  static const _skip = 'mock_skip_mapping';
 
-  const _MockMenu({required this.onCommand});
+  final void Function(Command) onCommand;
+  final VoidCallback onSkipMapping;
+
+  const _MockMenu({required this.onCommand, required this.onSkipMapping});
 
   @override
   Widget build(BuildContext context) {
     return PopupMenuButton<String>(
       tooltip: 'Mock-scenario',
-      onSelected: (t) => onCommand(Command(t)),
+      onSelected: (t) => t == _skip ? onSkipMapping() : onCommand(Command(t)),
       itemBuilder: (_) => [
         for (final (value, label) in const [
-          ('trigger_alarm', 'Brand starten'),
-          ('start_mapping', 'Opnieuw mappen'),
-          ('approve_map', 'Kaart goedkeuren'),
+          (_skip, 'Mappen overslaan'),
           ('land_all', 'Alles landen'),
           ('reset', 'Reset scenario'),
         ])
@@ -290,6 +367,141 @@ class _MockMenu extends StatelessWidget {
 
 void _noop() {}
 
+/// Tablet side panel (§7.1): tabs Drones / Overzicht / Log.
+class _SidePanel extends StatelessWidget {
+  final _Tab tab;
+  final int unread;
+  final ValueChanged<_Tab> onTab;
+  final List<Drone> drones;
+  final Widget overview;
+
+  const _SidePanel({
+    required this.tab,
+    required this.unread,
+    required this.onTab,
+    required this.drones,
+    required this.overview,
+  });
+
+  static const _tabs = [_Tab.drones, _Tab.overview, _Tab.log];
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        DsSegmented<_Tab>(
+          expand: true,
+          segments: [
+            (_Tab.drones, 'Drones', null),
+            (_Tab.overview, 'Overzicht', null),
+            (_Tab.log, unread > 0 ? 'Log $unread' : 'Log', null),
+          ],
+          selected: tab,
+          onChanged: onTab,
+        ),
+        const SizedBox(height: AppSpace.md),
+        Expanded(
+          child: IndexedStack(
+            index: _tabs.indexOf(tab),
+            sizing: StackFit.expand,
+            children: [_DroneList(drones), overview, const EventLog()],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _DroneList extends StatelessWidget {
+  final List<Drone> drones;
+  final EdgeInsets padding;
+
+  const _DroneList(this.drones, {this.padding = EdgeInsets.zero});
+
+  @override
+  Widget build(BuildContext context) {
+    if (drones.isEmpty) {
+      return Padding(padding: padding, child: Text('Geen drones', style: AppText.body));
+    }
+    return ListView.separated(
+      padding: padding,
+      itemCount: drones.length,
+      separatorBuilder: (_, _) => const SizedBox(height: AppSpace.md),
+      itemBuilder: (_, i) => DroneCard(drone: drones[i]),
+    );
+  }
+}
+
+/// Phone tab bar: Kaart / Drones / Overzicht / Log (with unread badge).
+class _BottomTabs extends StatelessWidget {
+  final _Tab selected;
+  final int unread;
+  final ValueChanged<_Tab> onChanged;
+
+  const _BottomTabs({required this.selected, required this.unread, required this.onChanged});
+
+  @override
+  Widget build(BuildContext context) {
+    const items = [
+      (_Tab.map, Icons.map_outlined, 'Kaart'),
+      (_Tab.drones, Icons.flight_outlined, 'Drones'),
+      (_Tab.overview, Icons.dashboard_outlined, 'Overzicht'),
+      (_Tab.log, Icons.list_alt, 'Log'),
+    ];
+    // Over the 3D view (an iframe on web) when the map tab is open.
+    return PointerInterceptor(
+      child: Container(
+        decoration: const BoxDecoration(
+          color: AppColors.surface,
+          border: Border(top: BorderSide(color: AppColors.line)),
+        ),
+        child: Row(
+          children: [
+            for (final (tab, icon, label) in items)
+              Expanded(
+                child: Semantics(
+                  button: true,
+                  selected: tab == selected,
+                  child: InkWell(
+                    onTap: () => onChanged(tab),
+                    child: AnimatedContainer(
+                      duration: AppMotion.micro,
+                      height: 60,
+                      decoration: BoxDecoration(
+                        border: Border(
+                          top: BorderSide(color: tab == selected ? AppColors.primary : Colors.transparent, width: 2),
+                        ),
+                      ),
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Badge(
+                            isLabelVisible: tab == _Tab.log && unread > 0,
+                            label: Text('$unread'),
+                            backgroundColor: AppColors.primary,
+                            child: Icon(icon, color: tab == selected ? AppColors.ink : AppColors.inkTertiary),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            label,
+                            style: AppText.label.copyWith(color: tab == selected ? AppColors.ink : AppColors.inkTertiary),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 // --- building panel --------------------------------------------------------------
 
 class _Toolbar extends StatelessWidget {
@@ -298,7 +510,18 @@ class _Toolbar extends StatelessWidget {
   final ValueChanged<_Dim> onDim;
   final ValueChanged<ViewMode> onMode;
 
-  const _Toolbar({required this.dim, required this.mode, required this.onDim, required this.onMode});
+  /// null = no fullscreen button (emergency view is full-bleed already).
+  final bool? fullscreen;
+  final VoidCallback onFullscreen;
+
+  const _Toolbar({
+    required this.dim,
+    required this.mode,
+    required this.onDim,
+    required this.onMode,
+    required this.fullscreen,
+    required this.onFullscreen,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -320,10 +543,29 @@ class _Toolbar extends StatelessWidget {
           )
         else
           const SizedBox.shrink(),
-        DsSegmented<_Dim>(
-          segments: const [(_Dim.threeD, '3D', null), (_Dim.twoD, '2D', null)],
-          selected: dim,
-          onChanged: onDim,
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            DsSegmented<_Dim>(
+              segments: const [(_Dim.threeD, '3D', null), (_Dim.twoD, '2D', null)],
+              selected: dim,
+              onChanged: onDim,
+            ),
+            if (fullscreen != null) ...[
+              const SizedBox(width: AppSpace.sm),
+              PointerInterceptor(
+                child: Material(
+                  color: AppColors.surfaceMuted,
+                  borderRadius: AppRadius.card,
+                  child: IconButton(
+                    icon: Icon(fullscreen! ? Icons.fullscreen_exit : Icons.fullscreen),
+                    tooltip: fullscreen! ? 'Volledig scherm sluiten' : 'Kaart op volledig scherm',
+                    onPressed: onFullscreen,
+                  ),
+                ),
+              ),
+            ],
+          ],
         ),
       ],
     );
@@ -332,11 +574,14 @@ class _Toolbar extends StatelessWidget {
 
 class _BuildingPanel extends StatelessWidget {
   final bool emergency;
+
+  /// No card frame: emergency view or fullscreen.
+  final bool fullBleed;
   final Widget toolbar;
   final Widget? overlay;
   final Widget child;
 
-  const _BuildingPanel({required this.emergency, required this.toolbar, required this.overlay, required this.child});
+  const _BuildingPanel({super.key, required this.emergency, required this.fullBleed, required this.toolbar, required this.overlay, required this.child});
 
   @override
   Widget build(BuildContext context) {
@@ -345,8 +590,8 @@ class _BuildingPanel extends StatelessWidget {
       curve: Curves.easeInOutCubic,
       decoration: BoxDecoration(
         color: emergency ? AppColors.canvasEmergency : AppColors.surface,
-        borderRadius: emergency ? BorderRadius.zero : AppRadius.card,
-        border: emergency ? null : Border.all(color: AppColors.line),
+        borderRadius: fullBleed ? BorderRadius.zero : AppRadius.card,
+        border: fullBleed ? null : Border.all(color: AppColors.line),
       ),
       clipBehavior: Clip.antiAlias,
       child: Stack(

@@ -18,6 +18,7 @@ abstract final class AppColors {
   static const success = Color(0xFF1F9D55);
   static const warning = Color(0xFFF2A900);
   static const critical = Color(0xFFD92D20);
+  static const criticalPressed = Color(0xFFA8231A); // hold-to-confirm progress fill
   static const criticalSoft = Color(0xFFFDE8E7);
   static const info = Color(0xFF2F6FDE);
 
