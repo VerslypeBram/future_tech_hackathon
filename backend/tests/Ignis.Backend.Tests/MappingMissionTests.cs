@@ -178,4 +178,20 @@ public class MappingMissionTests
         Assert.Empty(fleet.Log);
         Assert.False(mission.IsComplete);
     }
+
+    [Fact]
+    public async Task Gaps_between_widely_spaced_lanes_are_filled_in_until_the_building_is_mapped()
+    {
+        var world = Building();
+        var fleet = new FakeFleet();
+        fleet.Add("cf1", 2.0, 3.0, 2.2);
+        // lanes 8 m apart leave most of the building unseen: only the gap filling can reach 99 %
+        var mission = new MappingMission(world, fleet, new MappingMissionOptions { LaneSpacingMeters = 8.0 });
+        mission.Start(fleet.Poses());
+
+        var seconds = await Run(world, fleet, mission, maxSeconds: 900);
+
+        Assert.True(world.Coverage >= 0.99, $"coverage {world.Coverage:0.000} after {seconds:0}s");
+        Assert.True(mission.IsComplete);
+    }
 }

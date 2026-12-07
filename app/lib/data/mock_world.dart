@@ -48,6 +48,7 @@ class MockWorld {
   final Map<String, _Hz> _hazards = {}; // key: "type:index"
   late List<_MockPerson> _persons;
   final List<_Escort> _escorts = [];
+  final Set<String> _lostHandled = {};
   _Guide? _guide;
   bool _flared = false;
   final List<Alert> _pendingAlerts = [];
@@ -121,19 +122,23 @@ class MockWorld {
         if (_allowed('READY_FOR_EMERGENCY')) _alarm();
       case 'ignite':
         final c = cmd.cell;
-        if (c != null && _isOpen(c[0], c[1])) {
+        // Like the backend: any open cell (floor, door, exit); the phase
+        // does not change, the alarm is still triggered by the operator.
+        if (c != null && _canIgnite(c[0], c[1])) {
           _addFire(c[1] * width + c[0], 0.5);
-          if (_phase == 'READY_FOR_EMERGENCY') _alarm();
+          _pendingAlerts.add(Alert(level: 'warning', text: 'Brand gestart op [${c[0]},${c[1]}]'));
         }
       case 'land_all':
+        // Safety: every drone lands straight down where it is.
         _setPhase('LANDING_ALL');
         for (final d in _drones) {
-          d.returnHome();
+          d.landInPlace();
         }
+        _pendingAlerts.add(const Alert(level: 'critical', text: 'Alle drones landen'));
       case 'cut_link':
         for (final d in _drones.where((d) => d.id == cmd.droneId)) {
           d.cutLink();
-          _pendingAlerts.add(Alert(level: 'warning', text: 'Verbinding met ${d.id} verbroken: drone landt', targetId: d.id));
+          _pendingAlerts.add(Alert(level: 'warning', text: 'Verbinding met ${d.id} verbroken', targetId: d.id));
         }
     }
   }
@@ -168,7 +173,9 @@ class MockWorld {
       }
     }
 
-    if (_phase == 'MAPPING' && _drones.every((d) => d.mode == 'DOCKED')) {
+    _handOverLost();
+
+    if (_phase == 'MAPPING' && _drones.every((d) => d.mode == 'DOCKED' || d.mode == 'LOST')) {
       _setPhase('MAPPING_COMPLETE');
       _pendingAlerts.add(const Alert(level: 'info', text: 'Mapping voltooid: kaart klaar voor goedkeuring'));
     }
@@ -217,6 +224,27 @@ class MockWorld {
         ],
       );
 
+  /// A LOST drone's task goes to the nearest drone that is still flying a
+  /// patrol or mapping path (light version of the backend's takeover). An
+  /// escort or guide task is picked up again by [_rescue]. Retried every
+  /// tick until a drone is free.
+  void _handOverLost() {
+    for (final lost in _drones.where((d) => d.mode == 'LOST' && !_lostHandled.contains(d.id))) {
+      final free = _drones.where((d) => d.linkOk && d.airborne && (d.mode == 'SCANNING' || d.mode == 'MAPPING')).toList();
+      if (free.isEmpty) {
+        if (_phase == 'LANDING_ALL' || !_drones.any((d) => d.linkOk && d.airborne)) {
+          _lostHandled.add(lost.id);
+          _pendingAlerts.add(Alert(level: 'warning', text: 'Drone ${lost.id} verloren', targetId: lost.id));
+        }
+        continue;
+      }
+      final taker = free.reduce((a, b) => _d2(a, [lost.x, lost.y]) <= _d2(b, [lost.x, lost.y]) ? a : b);
+      if (_phase == 'MAPPING' || _phase == 'ALARM') taker.takeOver(lost, mapping: _phase == 'MAPPING');
+      _lostHandled.add(lost.id);
+      _pendingAlerts.add(Alert(level: 'warning', text: 'Drone ${lost.id} verloren, ${taker.id} neemt over', targetId: lost.id));
+    }
+  }
+
   // --- scenario -------------------------------------------------------------
 
   void _initEntities() {
@@ -226,6 +254,7 @@ class MockWorld {
     _hazards.clear();
     _escorts.clear();
     _guide = null;
+    _lostHandled.clear();
     _flared = false;
     _pendingAlerts.clear();
     _cloud.clear();
@@ -277,6 +306,12 @@ class MockWorld {
 
   void _addFire(int index, double intensity) {
     _hazards['fire:$index'] ??= _Hz(index, 'fire', intensity);
+  }
+
+  /// Same rule as the backend's `Scenario.Ignite`: floor, door or exit.
+  bool _canIgnite(int cx, int cy) {
+    if (cx < 0 || cy < 0 || cx >= width || cy >= height) return false;
+    return map.cellAt(cx, cy) == CellType.exit || _isOpen(cx, cy);
   }
 
   bool _isOpen(int cx, int cy) {
@@ -851,6 +886,7 @@ class _MockDrone {
   double yaw = 90;
   double battery = 0.95;
   bool linkOk = true;
+  double _noLink = 0; // seconds since the link was cut
   bool _patrol = false;
   double rangerTimer = 0;
   final List<List<double>> _queue = []; // [x, y, z] targets
@@ -879,6 +915,9 @@ class _MockDrone {
   }
 
   bool get idle => _queue.isEmpty;
+
+  /// Seconds without link before a drone is LOST (backend: 2 s).
+  static const lostAfter = 2.0;
 
   /// Fly along [pts] (meters) to a person.
   void escort(List<List<double>> pts) {
@@ -916,9 +955,9 @@ class _MockDrone {
       ..add([dock.x, dock.y, dock.z]);
   }
 
-  void cutLink() {
-    linkOk = false;
-    if (mode == 'DOCKED') return;
+  /// Straight down, no go_to first (backend `LandAllMission`).
+  void landInPlace() {
+    if (mode == 'DOCKED' || mode == 'LANDED' || mode == 'LOST' || !linkOk) return;
     mode = 'LANDING';
     _patrol = false;
     _queue
@@ -926,7 +965,29 @@ class _MockDrone {
       ..add([x, y, 0]);
   }
 
+  /// No heartbeat: the drone lands by itself, and counts as LOST after 2 s.
+  void cutLink() {
+    linkOk = false;
+    _noLink = 0;
+    if (mode == 'DOCKED' || mode == 'LANDED') return;
+    mode = 'LANDING';
+    _patrol = false;
+    _queue
+      ..clear()
+      ..add([x, y, 0]);
+  }
+
+  /// Fly the path of a lost drone after the current one.
+  void takeOver(_MockDrone lost, {required bool mapping}) {
+    _patrol = !mapping;
+    _queuePath(mapping);
+  }
+
   void step(double dt, {required bool spin}) {
+    if (!linkOk && mode != 'DOCKED') {
+      _noLink += dt;
+      if (_noLink >= lostAfter && mode != 'LOST') mode = 'LOST';
+    }
     if (mode == 'DOCKED' || mode == 'LANDED') {
       if (mode == 'DOCKED') battery = min(1.0, battery + 0.002 * dt);
       return;

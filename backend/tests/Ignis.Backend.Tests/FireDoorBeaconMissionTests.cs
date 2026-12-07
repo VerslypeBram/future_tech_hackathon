@@ -129,7 +129,7 @@ public class FireDoorBeaconMissionTests
     }
 
     [Fact]
-    public async Task A_lost_drone_is_replaced_and_a_warning_is_given()
+    public async Task A_lost_drone_is_replaced_by_another_free_drone()
     {
         var (world, map) = Building();
         Fire(world, 18, 5);
@@ -142,7 +142,8 @@ public class FireDoorBeaconMissionTests
         await RunAsync(mission, fleet, 15, t => fleet.Poses().Select(p => p.Id == "cf1" ? p with { Lost = true } : p).ToList(), alerts);
 
         Assert.Null(mission.SlotOf("cf1"));
-        Assert.Contains(alerts, a => a.Level == AlertLevel.Warning && a.Text.Contains("cf1 verloren"));
+        Assert.DoesNotContain(alerts, a => a.Level == AlertLevel.Warning); // the warning is the BatteryMonitor's job
+        Assert.Contains(alerts, a => a.Level == AlertLevel.Info && a.Text.Contains("licht de deur van Lokaal B bij"));
         Assert.Contains(new[] { "cf2", "cf3" }, id => mission.SlotOf(id)?.Key == key);
     }
 

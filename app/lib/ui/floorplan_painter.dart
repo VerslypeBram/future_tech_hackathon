@@ -16,6 +16,49 @@ class DronePose {
   const DronePose(this.id, this.x, this.y, this.yaw, this.led, this.linkOk);
 }
 
+/// Where the map sits in a canvas of a given size: the painter draws with it
+/// and taps are turned back into cells with it. Top 56 px stay free for the
+/// toolbar.
+class FloorplanLayout {
+  static const pad = 24.0;
+  static const top = 56.0;
+
+  final MapData map;
+  final double scale, dx, dy; // px per meter, left / top offset of the map
+  final double worldW, worldH; // meters
+
+  FloorplanLayout._(this.map, this.scale, this.dx, this.dy, this.worldW, this.worldH);
+
+  /// Null when the map is empty or the canvas too small.
+  static FloorplanLayout? of(MapData map, Size size) {
+    if (map.width == 0 || map.height == 0) return null;
+    final worldW = map.width * map.cellSize;
+    final worldH = map.height * map.cellSize;
+    final scale = min((size.width - pad * 2) / worldW, (size.height - pad * 2 - top) / worldH);
+    if (scale <= 0) return null;
+    return FloorplanLayout._(map, scale, (size.width - worldW * scale) / 2, top + (size.height - top - worldH * scale) / 2, worldW, worldH);
+  }
+
+  /// World meters (y up) → canvas pixels.
+  Offset toScreen(double x, double y) => Offset(dx + x * scale, dy + (worldH - y) * scale);
+
+  /// Canvas pixels → grid cell `[cx, cy]`, or null outside the map.
+  List<int>? cellAt(Offset p) {
+    final x = (p.dx - dx) / scale, y = worldH - (p.dy - dy) / scale;
+    final cx = (x / map.cellSize).floor(), cy = (y / map.cellSize).floor();
+    if (x < 0 || y < 0 || cx >= map.width || cy >= map.height) return null;
+    return [cx, cy];
+  }
+}
+
+/// Expanding red rings that confirm a tap-to-ignite: [t] runs 0..1.
+class IgniteRipple {
+  final List<int> cell;
+  final double t;
+
+  const IgniteRipple(this.cell, this.t);
+}
+
 /// Top-down floorplan (2D fallback of the 3D view), map layer colors from
 /// the design system §2.3. World x → right, world y → up (as seen from
 /// above, matching the 3D view). Only cells in `knownCells` are drawn, plus
@@ -36,6 +79,12 @@ class FloorplanPainter extends CustomPainter {
   /// Null = reduced motion (solid lines, static ring).
   final double? phase;
 
+  /// Tap-to-ignite confirmation, drawn while it animates.
+  final IgniteRipple? ripple;
+
+  /// Reduced motion: one static ring instead of two growing ones.
+  final bool reduceMotion;
+
   FloorplanPainter({
     required this.map,
     required this.state,
@@ -44,6 +93,8 @@ class FloorplanPainter extends CustomPainter {
     this.selectedId,
     this.flashDroneId,
     this.phase,
+    this.ripple,
+    this.reduceMotion = false,
   });
 
   /// Escort = blue (`info`), firefighter = orange (`primary`) (§2.3).
@@ -70,13 +121,9 @@ class FloorplanPainter extends CustomPainter {
     canvas.drawRect(Offset.zero & size, Paint()..color = emergency ? AppColors.canvasEmergency : AppColors.canvas);
     if (map.width == 0 || map.height == 0) return;
 
-    const pad = 24.0;
-    final worldW = map.width * map.cellSize;
-    final worldH = map.height * map.cellSize;
-    final scale = min((size.width - pad * 2) / worldW, (size.height - pad * 2 - 56) / worldH);
-    if (scale <= 0) return;
-    final dx = (size.width - worldW * scale) / 2;
-    final dy = 56 + (size.height - 56 - worldH * scale) / 2;
+    final layout = FloorplanLayout.of(map, size);
+    if (layout == null) return;
+    final (scale, dx, dy, worldW, worldH) = (layout.scale, layout.dx, layout.dy, layout.worldW, layout.worldH);
 
     canvas.save();
     canvas.translate(dx, dy + worldH * scale);
@@ -155,10 +202,27 @@ class FloorplanPainter extends CustomPainter {
           Paint()..color = AppColors.ink..style = PaintingStyle.stroke..strokeWidth = 2.5 / scale);
     }
 
+    final rp = ripple;
+    if (rp != null) {
+      final c = Offset((rp.cell[0] + 0.5) * cs, (rp.cell[1] + 0.5) * cs);
+      for (final delay in reduceMotion ? const [0.0] : const [0.0, 0.25]) {
+        final t = ((rp.t - delay) / (1 - delay)).clamp(0.0, 1.0);
+        if (t <= 0 || t >= 1) continue;
+        canvas.drawCircle(
+          c,
+          reduceMotion ? cs * 3 : cs * (1 + 5 * t),
+          Paint()
+            ..color = AppColors.critical.withValues(alpha: 1 - t)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 3 / scale,
+        );
+      }
+    }
+
     canvas.restore();
 
     // Room labels (§6.10: label style on a white 80 % pill), unflipped text.
-    Offset toScreen(double x, double y) => Offset(dx + x * scale, dy + (worldH - y) * scale);
+    final toScreen = layout.toScreen;
     for (final r in map.rooms) {
       if (r.cells.isEmpty || !r.cells.any((c) => known.contains(c[1] * map.width + c[0]))) continue;
       var sx = 0.0, sy = 0.0;

@@ -29,7 +29,20 @@ Layout: on a tablet (≥ 900 px wide) the map has a side panel with tabs **Drone
 **Overzicht** (KPI cards) and **Log** (all alerts, with an unread count). On a phone or
 in portrait a tab bar at the bottom switches between **Kaart**, **Drones**, **Overzicht**
 and **Log**. Critical alerts appear as a banner at the top and stay until **Bevestigen**.
-In mock mode the flask menu adds shortcuts: skip mapping, land all, reset.
+In mock mode the ⏩ button in the header skips the mapping flight.
+
+### Jury and safety controls
+
+| Control | Where | Command |
+|---------|-------|---------|
+| **Brand stichten** (flame toggle) | map toolbar, from *Klaar voor noodgeval* on | `ignite` with the tapped cell (2D and 3D); red ripple as confirmation; stays on until switched off. Only floor, door and exit cells count (same rule as the backend) |
+| **Alles landen** (hold 1 s) | action bar while drones fly (replaces *Alarm starten*), emergency bar, fullscreen map | `land_all`: every drone lands where it is |
+| **Verbinding verbreken** | `⋯` menu on a drone card (asks to confirm) | `cut_link` with the drone id |
+| **Reset** (hidden) | long-press on the phase banner / alarm bar, then confirm | `reset`; also clears the local log |
+| **Fullscreen** | ⛶ in the map toolbar | Android immersive mode, browser fullscreen on web. In the emergency view the bars stay, so the safety controls remain reachable |
+
+In the emergency view the bottom bar has **Drones** (floating drone cards, so *Verbinding
+verbreken* is reachable during an alarm) and **Alles landen**.
 
 ## 3D view (three.js)
 
