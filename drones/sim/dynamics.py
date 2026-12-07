@@ -12,6 +12,11 @@ _MOTOR_XY = np.array([[1, -1], [-1, -1], [-1, 1], [1, 1]], dtype=float) / math.s
 _MOTOR_SPIN = np.array([-1.0, 1.0, -1.0, 1.0])
 
 
+def cross3(a, b):
+    """Cross product of two 3-vectors. np.cross costs ~25 us for this size, this ~2 us."""
+    return np.array([a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]])
+
+
 def skew(v):
     return np.array([[0.0, -v[2], v[1]], [v[2], 0.0, -v[0]], [-v[1], v[0], 0.0]])
 
@@ -101,7 +106,7 @@ class RigidBody:
         self.pos += self.vel * dt
 
         # Rotation
-        omega_dot = self.J_inv @ (torque - np.cross(self.omega, self.J @ self.omega))
+        omega_dot = self.J_inv @ (torque - cross3(self.omega, self.J @ self.omega))
         self.omega += omega_dot * dt
         angle = np.linalg.norm(self.omega) * dt
         if angle > 1e-12:
