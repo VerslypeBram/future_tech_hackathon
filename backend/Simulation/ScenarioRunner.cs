@@ -61,6 +61,11 @@ public class ScenarioRunner
     private AlertBuilder _alertBuilder;
     private PriorityService _priority = new();
     private MappingMission? _mapping;
+    private ExplorationMission? _exploration;
+    private readonly bool _explore;
+    private volatile ExploredMapDto? _explored;
+    /// <summary>Explore mode: fraction of what a Multi-ranger can see at all (glass facade and the outside behind it excluded).</summary>
+    private double? _exploreCoverage;
     private AlarmMission? _alarm;
     private EscortMission? _escort;
     private BatteryMonitor? _battery;
@@ -71,11 +76,16 @@ public class ScenarioRunner
     /// <summary>Set when the scenario could not be built from the map (e.g. rooms "room3"/"lab" are missing).</summary>
     public string? Error { get; private set; }
 
-    public ScenarioRunner(MapDto map, IDroneControl control, int seed = 42)
+    /// <param name="explore">
+    /// true (default in appsettings, "Simulation:MappingMode": "explore"): the drones start without a floor plan and build the map
+    /// from their Multi-ranger readings (frontier exploration, issue #69). false ("lanes"): the old fixed sweep lanes on the known map.
+    /// </param>
+    public ScenarioRunner(MapDto map, IDroneControl control, int seed = 42, bool explore = false)
     {
         _map = map;
         _control = control;
         _seed = seed;
+        _explore = explore;
         _alertBuilder = new AlertBuilder(map);
         Initialize();
     }
@@ -102,7 +112,7 @@ public class ScenarioRunner
         _detection = new Detection();
         _alertBuilder = new AlertBuilder(_map);
         _priority = new PriorityService();
-        _mapping = null; _alarm = null; _escort = null; _battery = null; _beacon = null;
+        _mapping = null; _exploration = null; _explored = null; _exploreCoverage = null; _alarm = null; _escort = null; _battery = null; _beacon = null;
         _mappingReported = false;
         while (_ignites.TryDequeue(out _)) { }
     }
@@ -128,6 +138,25 @@ public class ScenarioRunner
 
             switch (phase)
             {
+                case Phase.Mapping when _explore:
+                    if (_exploration is null && poses.Count > 0)
+                    {
+                        _exploration = new ExplorationMission(world.Width, world.Height, world.CellSize, _control,
+                            new ExplorationOptions { SpeedMetersPerSecond = DroneSpeed });
+                        _exploration.Start(poses);
+                    }
+                    if (_exploration is not null)
+                    {
+                        foreach (var p in poses.Where(q => q.Airborne && !q.Lost))
+                            // real drones (and --mock) send their ranger in telemetry; without one (tests) simulate it like decks.py
+                            _exploration.Observe(p, p.Ranger ?? RangerMapper.Simulate(world, p.X, p.Y, p.Z, p.Yaw));
+                        SyncKnown(world, _exploration.Grid);
+                        await _exploration.TickAsync(poses, ct);
+                        // done when no frontier is left; the coverage target only shortens the demo (coverage itself is scored on the simulated building)
+                        if ((_exploration.IsComplete || _exploreCoverage >= MappingTargetCoverage) && !_mappingReported) { _mappingReported = true; mappingComplete = true; }
+                    }
+                    break;
+
                 case Phase.Mapping:
                     if (_mapping is null && poses.Count > 0)
                     {
@@ -150,7 +179,7 @@ public class ScenarioRunner
 
             var sensors = poses.ToDictionary(p => p.Id, p => _sensors.Read(world, p));
             return new RunnerOutput(
-                alerts, mappingComplete, world.Coverage, world.KnownCells,
+                alerts, mappingComplete, _exploreCoverage ?? world.Coverage, world.KnownCells,
                 world.ToHazardDtos(),
                 world.Persons.Select(p => new PersonDto(p.Id, p.X, p.Y, p.Status, p.Discovered, p.Priority)).ToList(),
                 BuildRoutes(poses),
@@ -160,6 +189,31 @@ public class ScenarioRunner
         {
             _gate.Release();
         }
+    }
+
+    /// <summary>The map the drones explored themselves (null before exploration started or in lane mode).</summary>
+    public ExploredMapDto? ExploredMap => _explored;
+
+    /// <summary>knownCells / coverage come from the explored grid: every cell the rangers saw (free or wall).</summary>
+    private void SyncKnown(World world, OccupancyGrid grid)
+    {
+        var cells = new int[grid.Width * grid.Height];
+        int visible = 0, visibleKnown = 0;
+        for (var cy = 0; cy < grid.Height; cy++)
+            for (var cx = 0; cx < grid.Width; cx++)
+            {
+                var o = grid.Get(cx, cy);
+                cells[cy * grid.Width + cx] = (int)o;
+                if (o != Occupancy.Unknown) world.MarkKnown(cx, cy);
+                // what a ranger can ever see: cells you can fly in, and whatever blocks a beam right next to them
+                var canSee = world.IsWalkable(cx, cy) || world.IsWalkable(cx + 1, cy) || world.IsWalkable(cx - 1, cy)
+                             || world.IsWalkable(cx, cy + 1) || world.IsWalkable(cx, cy - 1);
+                if (!canSee) continue;
+                visible++;
+                if (o != Occupancy.Unknown) visibleKnown++;
+            }
+        _explored = new ExploredMapDto(grid.Width, grid.Height, grid.CellSize, cells);
+        _exploreCoverage = visible == 0 ? 0 : (double)visibleKnown / visible;
     }
 
     private async Task AlarmStepAsync(Scenario scenario, double dt, IReadOnlyList<DronePose> poses,

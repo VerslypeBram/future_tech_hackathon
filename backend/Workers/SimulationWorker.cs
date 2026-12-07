@@ -115,6 +115,6 @@ public class SimulationWorker : BackgroundService
     private static DronePose ToPose(Drone d)
     {
         var airborne = d.Z > 0.5 && d.Mode is not (DroneMode.Docked or DroneMode.Launching or DroneMode.Landing or DroneMode.Landed or DroneMode.Lost);
-        return new DronePose(d.Id, d.X, d.Y, d.Z, airborne, d.Yaw, d.Battery, d.Mode == DroneMode.Lost);
+        return new DronePose(d.Id, d.X, d.Y, d.Z, airborne, d.Yaw, d.Battery, d.Mode == DroneMode.Lost, d.Ranger);
     }
 }

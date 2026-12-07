@@ -1,6 +1,7 @@
 using Ignis.Backend.DTOs;
 using Ignis.Backend.Interfaces;
 using Ignis.Backend.Models.Enums;
+using Ignis.Backend.Simulation;
 
 namespace Ignis.Backend.Drones;
 
@@ -34,6 +35,9 @@ public class MockDroneControl : BackgroundService, IDroneControl, IHeartbeatTarg
     private readonly IDroneRegistry _registry;
     private readonly IBuildingRepository _buildings;
     private readonly TimeProvider _time;
+    /// <summary>The simulated building the fake Multi-rangers measure against (like drones/sim/decks.py). Built on first use.</summary>
+    private World? _sensorWorld;
+    private bool _sensorWorldFailed;
 
     public MockDroneControl(IDroneRegistry registry, IBuildingRepository buildings, TimeProvider? time = null)
     {
@@ -219,7 +223,20 @@ public class MockDroneControl : BackgroundService, IDroneControl, IHeartbeatTarg
         m.Hl = HlState.Landed;
     }
 
-    private static TelemetryDto ToTelemetry(Mock m) => new(
+    private TelemetryDto ToTelemetry(Mock m) => new(
         m.Id, m.X, m.Y, m.Z, 0, 0, 0, m.Yaw, m.Battery,
-        new RangerDto(2.0, 2.0, 1.0, 1.0, 1.0), m.Z, m.Hl, m.Led);
+        SimulateRanger(m), m.Z, m.Hl, m.Led);
+
+    /// <summary>Simulated Multi-ranger: raycast on the simulated building (the backend's mapping only sees these distances).</summary>
+    private RangerDto SimulateRanger(Mock m)
+    {
+        if (_sensorWorld is null && !_sensorWorldFailed)
+        {
+            try { _sensorWorld = new World(_buildings.Get()); }
+            catch { _sensorWorldFailed = true; }
+        }
+        return _sensorWorld is null
+            ? new RangerDto(RangerMapper.MaxRange, RangerMapper.MaxRange, RangerMapper.MaxRange, RangerMapper.MaxRange, 1.0)
+            : RangerMapper.Simulate(_sensorWorld, m.X, m.Y, m.Z, m.Yaw);
+    }
 }

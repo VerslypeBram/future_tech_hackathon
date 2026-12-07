@@ -6,4 +6,6 @@ public class SimulationOptions
     /// <summary>Path to the shared map, relative to the backend folder. Falls back to the embedded map if missing.</summary>
     public string MapFile { get; set; } = "../shared/map.json";
     public int TickMs { get; set; } = 100;
+    /// <summary>"explore" (default): drones map the floor from their Multi-ranger without knowing the plan (issue #69). "lanes": old fixed sweep lanes.</summary>
+    public string MappingMode { get; set; } = "explore";
 }

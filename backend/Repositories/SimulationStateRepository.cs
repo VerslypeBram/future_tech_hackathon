@@ -30,6 +30,7 @@ public class SimulationStateRepository : ISimulationStateRepository
             drone.Yaw = t.Yaw;
             drone.Battery = t.Battery;
             drone.Led = t.Led;
+            drone.Ranger = t.Ranger;
             drone.LinkOk = true;
         }
     }

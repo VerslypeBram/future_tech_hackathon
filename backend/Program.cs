@@ -22,7 +22,8 @@ builder.Services.AddSingleton<ISimulationStateRepository, SimulationStateReposit
 // Services (domain logic)
 builder.Services.AddSingleton<IRoutingService, RoutingService>();
 builder.Services.AddSingleton<ScenarioRunner>(sp =>
-    new ScenarioRunner(sp.GetRequiredService<IBuildingRepository>().Get(), sp.GetRequiredService<IDroneControl>()));
+    new ScenarioRunner(sp.GetRequiredService<IBuildingRepository>().Get(), sp.GetRequiredService<IDroneControl>(),
+        explore: !string.Equals(sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<SimulationOptions>>().Value.MappingMode, "lanes", StringComparison.OrdinalIgnoreCase)));
 builder.Services.AddSingleton<ICommandService, CommandService>();
 
 // Drone channel (/drones WebSocket, registry, control)
