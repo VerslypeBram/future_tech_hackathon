@@ -1,8 +1,8 @@
 """Mock backend: a tiny /drones WebSocket server to test the drone bridge without .NET.
 
-It sends heartbeats and a scripted flight to every drone that says hello:
-takeoff -> go_to -> set_led -> back above the dock -> land on the dock.
-It also tries two go_to targets that the geofence must reject.
+The bridge opens one socket per drone. Every socket that says hello gets its own heartbeats and a
+scripted flight: takeoff -> go_to -> set_led -> back above the dock -> land on the dock.
+The first drone also gets two go_to targets that the geofence must reject.
 
 Run from the repo root, in two terminals:
     python -m drones.tools.mock_backend
@@ -10,6 +10,9 @@ Run from the repo root, in two terminals:
 
 Failsafe test: stop the heartbeats while the drones fly; they must land by themselves.
     python -m drones.tools.mock_backend --cut-after 7
+
+cut_link test: stop the heartbeats of one drone only; only that drone lands, the rest finish the flight.
+    python -m drones.tools.mock_backend --cut-drone cf2
 """
 
 import argparse
@@ -30,30 +33,33 @@ def drone_cmd(drone_id, cmd, **args):
     return {"type": "drone_cmd", "id": drone_id, "cmd": cmd, "args": args}
 
 
-def script(ids, home):
-    """(time in s, message) pairs. home: drone id -> (x, y, z) of its dock."""
-    steps = []
-    for i in ids:
-        x, y, _ = home[i]
-        steps += [
-            (1.0, drone_cmd(i, "takeoff", height=HEIGHT, duration=2.5)),
-            (5.0, drone_cmd(i, "go_to", x=x + 1.0, y=y, z=HEIGHT, yaw=90, duration=2.5)),
-            (5.0, drone_cmd(i, "set_led", rgb="#ffffff")),
-            (10.0, drone_cmd(i, "go_to", x=x, y=y, z=2.4, yaw=0, duration=3.0)),
-            (14.0, drone_cmd(i, "land", height=0.0, duration=2.0)),
-        ]
-    # geofence: both must be rejected by the bridge (see its log)
-    steps += [
-        (8.0, drone_cmd(ids[0], "go_to", x=-5.0, y=-5.0, z=HEIGHT, duration=2.0)),
-        (8.0, drone_cmd(ids[0], "go_to", x=home[ids[0]][0], y=home[ids[0]][1], z=3.0, duration=2.0)),
+def script(i, home, geofence_test):
+    """(time in s, message) pairs for drone i. home: (x, y, z) of its dock."""
+    x, y, _ = home
+    steps = [
+        (1.0, drone_cmd(i, "takeoff", height=HEIGHT, duration=2.5)),
+        (5.0, drone_cmd(i, "go_to", x=x + 1.0, y=y, z=HEIGHT, yaw=90, duration=2.5)),
+        (5.0, drone_cmd(i, "set_led", rgb="#ffffff")),
+        (10.0, drone_cmd(i, "go_to", x=x, y=y, z=2.4, yaw=0, duration=3.0)),
+        (14.0, drone_cmd(i, "land", height=0.0, duration=2.0)),
     ]
+    if geofence_test:  # both must be rejected by the bridge (see its log)
+        steps += [
+            (8.0, drone_cmd(i, "go_to", x=-5.0, y=-5.0, z=HEIGHT, duration=2.0)),
+            (8.0, drone_cmd(i, "go_to", x=x, y=y, z=3.0, duration=2.0)),
+        ]
     return sorted(steps, key=lambda s: s[0])
 
 
 class Session:
-    def __init__(self, ws, cut_after):
+    """One drone socket."""
+
+    def __init__(self, ws, cut_after, cut_drone, geofence_test, quiet):
         self.ws = ws
         self.cut_after = cut_after
+        self.cut_drone = cut_drone
+        self.geofence_test = geofence_test
+        self.quiet = quiet     # only the first session prints status lines
         self.ids = []
         self.latest = {}       # id -> last telemetry
         self.home = {}         # id -> first position
@@ -70,6 +76,11 @@ class Session:
         if hello.get("type") != "hello" or not hello.get("ids"):
             raise SystemExit(f"expected hello, got {hello}")
         self.ids = hello["ids"]
+        if len(self.ids) != 1:
+            print(f"  ! expected one drone per socket, got {self.ids}")
+            self.errors += 1
+        if self.cut_drone is not None and self.cut_drone not in self.ids:
+            self.cut_after = None  # cut_link test: this socket keeps its heartbeat
         self.t0 = asyncio.get_running_loop().time()
         print(f"hello: {self.ids}")
 
@@ -106,11 +117,12 @@ class Session:
             await self.ws.send(json.dumps({"type": "heartbeat", "t": t}))
             t += 1
             await asyncio.sleep(1.0 / HEARTBEAT_HZ)
-        print(f"t={self.now():5.1f}s  heartbeats stopped (link cut)")
+        print(f"t={self.now():5.1f}s  heartbeats to {', '.join(self.ids)} stopped (link cut)")
 
     async def play(self):
         end = 18.0 if self.cut_after is None else self.cut_after + 5.0
-        for at, msg in script(self.ids, self.home):
+        steps = [s for i in self.ids for s in script(i, self.home[i], self.geofence_test)]
+        for at, msg in sorted(steps, key=lambda s: s[0]):
             if at >= end:
                 break
             if self.cut_after is not None and at >= self.cut_after:
@@ -120,18 +132,16 @@ class Session:
         await asyncio.sleep(max(0.0, end - self.now()))
 
     async def print_status(self):
-        last = 0
         while True:
             await asyncio.sleep(1.0)
-            rate = self.count - last
-            last = self.count
-            line = "  ".join(f"{m['id']} {m['hlState']:<10} z={m['z']:4.2f} {m['led']}"
-                             for m in self.latest.values())
-            print(f"t={self.now():5.1f}s  {rate:3d} msg/s  {line}")
+            if self.quiet:
+                continue
+            line = "  ".join(f"{m['id']} {m['hlState']:<10} z={m['z']:4.2f}"
+                             for s in SESSIONS for m in s.latest.values())
+            print(f"t={self.now():5.1f}s  {line}")
 
     def check(self):
         ok = self.errors == 0
-        print(f"\ntelemetry: {self.count} messages, {self.errors} not matching the contract")
         for i in self.ids:
             m = self.latest[i]
             if self.cut_after is None:
@@ -145,22 +155,32 @@ class Session:
                 print(f"  [{'OK ' if good else 'BAD'}] {i}: {m['hlState']} at z={m['z']:.2f}, "
                       f"started landing {reaction:.1f} s after the cut")
             ok &= good
-        print("RESULT:", "PASS" if ok else "FAIL")
         return ok
 
 
-async def serve(port, cut_after, keep_running):
+SESSIONS = []
+
+
+async def serve(port, cut_after, cut_drone, keep_running):
     done = asyncio.get_running_loop().create_future()
+    results = {}  # session -> ok
 
     async def handler(ws, *_):
-        print("drone layer connected")
+        session = Session(ws, cut_after, cut_drone, geofence_test=not SESSIONS, quiet=bool(SESSIONS))
+        SESSIONS.append(session)
         try:
-            ok = await Session(ws, cut_after).run()
+            results[session] = await session.run()
         except websockets.exceptions.ConnectionClosed:
-            print("drone layer disconnected")
+            print(f"drone socket {session.ids} disconnected")
             return
-        if not keep_running and not done.done():
+        if len(results) == len(SESSIONS) and not keep_running and not done.done():
+            total = sum(s.count for s in SESSIONS)
+            errors = sum(s.errors for s in SESSIONS)
+            print(f"\n{len(SESSIONS)} drone sockets, telemetry: {total} messages, {errors} not matching the contract")
+            ok = all(results.values())
+            print("RESULT:", "PASS" if ok else "FAIL")
             done.set_result(ok)
+        await ws.wait_closed()  # keep the socket open, so the bridge doesn't reconnect as a new drone
 
     async with websockets.serve(handler, "0.0.0.0", port):
         print(f"mock backend on ws://localhost:{port}/drones, waiting for the drone layer...")
@@ -171,10 +191,12 @@ def main():
     parser = argparse.ArgumentParser(description="Mock /drones backend for testing the drone bridge")
     parser.add_argument("--port", type=int, default=5000)
     parser.add_argument("--cut-after", type=float, help="stop heartbeats after this many seconds (failsafe test)")
+    parser.add_argument("--cut-drone", help="cut_link test: only stop the heartbeats of this drone (default after 7 s)")
     parser.add_argument("--keep-running", action="store_true", help="don't exit after the scripted flight")
     args = parser.parse_args()
     try:
-        ok = asyncio.run(serve(args.port, args.cut_after, args.keep_running))
+        cut_after = args.cut_after if args.cut_after is not None or not args.cut_drone else 7.0
+        ok = asyncio.run(serve(args.port, cut_after, args.cut_drone, args.keep_running))
     except KeyboardInterrupt:
         return 0
     return 0 if ok else 1

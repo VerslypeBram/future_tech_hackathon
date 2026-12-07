@@ -1,0 +1,14 @@
+{
+  "name": "drone-app-viewer",
+  "private": true,
+  "description": "three.js 3D view embedded in the Flutter app (WebView / iframe). Bundled to ../assets/viewer/viewer.js.",
+  "scripts": {
+    "build": "esbuild main.js --bundle --minify --format=iife --target=es2020 --outfile=../assets/viewer/viewer.js",
+    "test": "node --test"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "three": "0.187.0"
+  },
+  "type": "module"
+}
