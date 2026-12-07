@@ -20,7 +20,8 @@ public class Scenario
         Hazards = new HazardSimulation(World, seed);
 
         var room3 = FindRoom(map, "room3", "lokaal 3");
-        var lab = FindRoom(map, "lab", "labo", "lab");
+        // the fire starts in the lab; a map without one (e.g. the real building) uses the classroom farthest from room 3
+        var lab = TryFindRoom(map, "lab", "labo", "lab") ?? FarthestClassroom(map, room3);
 
         // p1: the room 3 cell closest to the room's centre
         _personCell = CenterCell(room3);
@@ -82,11 +83,24 @@ public class Scenario
 
     // --- Room helpers ------------------------------------------------------
 
+    private static RoomDto? TryFindRoom(MapDto map, string id, params string[] nameHints)
+        => map.Rooms.FirstOrDefault(r => r.Id.Equals(id, StringComparison.OrdinalIgnoreCase))
+           ?? map.Rooms.FirstOrDefault(r => nameHints.Any(h => r.Name.Contains(h, StringComparison.OrdinalIgnoreCase)));
+
+    /// <summary>The room (not a corridor/hall) whose centre is farthest from the given room; ties by id.</summary>
+    private static RoomDto FarthestClassroom(MapDto map, RoomDto from)
+    {
+        var (fx, fy) = CenterCell(from);
+        var candidates = map.Rooms.Where(r => r.Id != from.Id && r.Cells.Count > 0
+            && (r.Id.StartsWith("room", StringComparison.OrdinalIgnoreCase) || r.Name.Contains("lokaal", StringComparison.OrdinalIgnoreCase)));
+        var best = candidates.OrderBy(r => r.Id, StringComparer.Ordinal)
+            .MaxBy(r => { var (cx, cy) = CenterCell(r); return (cx - fx) * (cx - fx) + (cy - fy) * (cy - fy); });
+        return best ?? throw new InvalidOperationException("Scenario needs at least two classrooms in the map");
+    }
+
     private static RoomDto FindRoom(MapDto map, string id, params string[] nameHints)
     {
-        var room = map.Rooms.FirstOrDefault(r => r.Id.Equals(id, StringComparison.OrdinalIgnoreCase))
-                   ?? map.Rooms.FirstOrDefault(r => nameHints.Any(h =>
-                       r.Name.Contains(h, StringComparison.OrdinalIgnoreCase)));
+        var room = TryFindRoom(map, id, nameHints);
         return room ?? throw new InvalidOperationException($"Scenario needs a room '{id}' ({string.Join(", ", nameHints)}) in the map");
     }
 

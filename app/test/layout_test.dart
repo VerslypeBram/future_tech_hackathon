@@ -1,5 +1,9 @@
+import 'package:drone_app/data/mock_source.dart';
 import 'package:drone_app/main.dart';
+import 'package:drone_app/models/models.dart';
 import 'package:drone_app/state/providers.dart';
+import 'package:drone_app/state/selection.dart';
+import 'package:drone_app/ui/widgets/person_list.dart';
 import 'package:drone_app/ui/home_screen.dart';
 import 'package:drone_app/ui/settings_screen.dart';
 import 'package:flutter/material.dart';
@@ -43,12 +47,44 @@ void main() {
   for (final size in sizes) {
     testWidgets('emergency view has no overflow at ${size.width.toInt()}x${size.height.toInt()}', (t) async {
       await pumpApp(t, size, const HomeScreen(threeD: Placeholder()));
-      // The mock starts the fire after 8 s; let drones find persons too.
+      final c = ProviderScope.containerOf(t.element(find.byType(HomeScreen)));
+      final src = c.read(dataSourceProvider) as MockDataSource;
+      src.skipToReady();
+      await src.send(const Command('trigger_alarm'));
+      // Let the drones find the persons too.
       for (var i = 0; i < 40; i++) {
         await t.pump(const Duration(milliseconds: 500));
       }
       expect(find.textContaining('ALARM'), findsOneWidget);
       expect(find.text('Vast'), findsOneWidget);
+      expect(t.takeException(), isNull);
+      await t.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('emergency: person list, routes and highlight at ${size.width.toInt()}x${size.height.toInt()}', (t) async {
+      await pumpApp(t, size, const HomeScreen(threeD: Placeholder()));
+      final c = ProviderScope.containerOf(t.element(find.byType(HomeScreen)));
+      final src = c.read(dataSourceProvider) as MockDataSource;
+      src.skipToReady();
+      await src.send(const Command('trigger_alarm'));
+      // Persons found, escort under way (routes on the map).
+      for (var i = 0; i < 24; i++) {
+        await t.pump(const Duration(milliseconds: 500));
+      }
+      expect(src.lastState!.routes, isNotEmpty);
+      final wide = size.width >= HomeScreen.wideFrom;
+      if (wide) {
+        await t.tap(find.text('Vast'));
+      } else {
+        await t.tap(find.text('Personen'));
+      }
+      await t.pump(const Duration(milliseconds: 300));
+      expect(find.byType(PersonRow), findsWidgets);
+      await t.tap(find.byType(PersonRow).first);
+      await t.pump(const Duration(milliseconds: 300));
+      expect(c.read(selectedTargetProvider), isNotNull);
+      await t.tap(find.text('2D'));
+      await t.pump(const Duration(milliseconds: 300));
       expect(t.takeException(), isNull);
       await t.pumpWidget(const SizedBox());
     });

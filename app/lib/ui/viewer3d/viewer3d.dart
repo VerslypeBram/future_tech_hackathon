@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../data/data_source.dart';
 import '../../state/providers.dart';
+import '../../state/selection.dart';
 import 'viewer_host.dart';
 
 /// What the 3D page shows:
@@ -88,6 +89,8 @@ class _Viewer3DState extends ConsumerState<Viewer3D> {
     if (src.lastMap case final m?) _send({'type': 'map', 'map': m.toJson()});
     _sendPoints(true, src.scanCloud);
     if (src.lastState case final s?) _send({'type': 'state', 'state': s.toJson()});
+    _send({'type': 'select', 'id': ref.read(selectedTargetProvider)});
+    _send({'type': 'flash', 'droneId': ref.read(routeFlashProvider)});
   }
 
   void _send(Map<String, dynamic> msg) {
@@ -109,6 +112,8 @@ class _Viewer3DState extends ConsumerState<Viewer3D> {
   @override
   Widget build(BuildContext context) {
     _bind(ref.watch(dataSourceProvider));
+    ref.listen(selectedTargetProvider, (_, id) => _send({'type': 'select', 'id': id}));
+    ref.listen(routeFlashProvider, (_, id) => _send({'type': 'flash', 'droneId': id}));
     return ClipRRect(
       borderRadius: BorderRadius.circular(8),
       child: _host.build(context),

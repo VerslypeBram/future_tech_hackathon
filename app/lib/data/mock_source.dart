@@ -34,6 +34,12 @@ class MockDataSource extends DroneDataSource {
     _publish();
   }
 
+  /// Mock-only: skip the mapping flight, straight to READY_FOR_EMERGENCY.
+  void skipToReady() {
+    world.skipToReady();
+    _publish();
+  }
+
   @override
   Future<void> dispose() async {
     _timer?.cancel();

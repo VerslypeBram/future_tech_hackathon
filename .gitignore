@@ -194,3 +194,6 @@ crazyflie-firmware/
 
 # run-all.ps1: backend copy retargeted to the installed .NET SDK
 .run-backend/
+
+# ---------- Built firmware bindings (platform specific, rebuild with drones/scripts/build_bindings.sh) ----------
+drones/vendor/

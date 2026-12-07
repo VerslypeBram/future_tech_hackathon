@@ -6,16 +6,17 @@ import '../models/models.dart';
 /// This is NOT the real simulation (that lives in /drones and /backend);
 /// it only plays the same scenario in the same contract format.
 ///
-/// Scenario:
-/// 1. Start: the building was already mapped before the emergency
-///    (phase READY_FOR_EMERGENCY, all cells known, full scan point cloud),
-///    drones in their docks.
-/// 2. After [autoAlarmAfter] seconds (or `trigger_alarm` / `ignite`) a fire
-///    starts in the lab: phase ALARM, drones launch and patrol the rooms.
-///    Fire and smoke spread; hazards and persons only become `discovered`
-///    when a drone sees them.
-/// 3. `start_mapping` replays the mapping run live (the map and point cloud
-///    grow), ending in MAPPING_COMPLETE; `approve_map` → READY_FOR_EMERGENCY.
+/// Scenario (phase rules as in `backend/Simulation/PhaseMachine.cs`):
+/// 1. Start: PRE_MAPPING, nothing known yet, drones in their docks.
+/// 2. `start_mapping` (only in PRE_MAPPING) runs the mapping flight live
+///    (the map and point cloud grow), ending in MAPPING_COMPLETE.
+/// 3. `approve_map` (only in MAPPING_COMPLETE) → READY_FOR_EMERGENCY.
+/// 4. `trigger_alarm` (only in READY_FOR_EMERGENCY), or [autoAlarmAfter]
+///    seconds in READY: a fire starts in the lab, phase ALARM, drones launch
+///    and patrol the rooms. Fire and smoke spread; hazards and persons only
+///    become `discovered` when a drone sees them.
+/// A command that is not allowed in the current phase changes nothing and
+/// raises a warning alert, like the backend does.
 ///
 /// Scan points come from simulated Multi-ranger (front/back/left/right/up)
 /// and Flow deck (down) distance sensors at 20 Hz, like a real Crazyflie.
@@ -33,7 +34,7 @@ class MockWorld {
   static const seeRadius = 4.0; // m, detection range for fire / persons
 
   /// Seconds in READY_FOR_EMERGENCY before the fire starts by itself
-  /// (null = only on command).
+  /// (null = only on command, the default).
   final double? autoAlarmAfter;
 
   late final MapData map = _buildMap();
@@ -46,6 +47,9 @@ class MockWorld {
   late List<_MockDrone> _drones;
   final Map<String, _Hz> _hazards = {}; // key: "type:index"
   late List<_MockPerson> _persons;
+  final List<_Escort> _escorts = [];
+  _Guide? _guide;
+  bool _flared = false;
   final List<Alert> _pendingAlerts = [];
   double _spreadTimer = 0;
 
@@ -53,17 +57,19 @@ class MockWorld {
   final List<double> _newPoints = [];
   bool _cloudReset = true;
 
-  MockWorld({this.autoAlarmAfter = 8}) {
+  MockWorld({this.autoAlarmAfter}) {
     reset();
   }
 
   // --- public API -----------------------------------------------------------
 
-  /// Back to the start of the scenario: mapped building, drones docked.
-  void reset() {
+  /// Back to the start of the scenario: nothing mapped, drones docked.
+  void reset() => _initEntities();
+
+  /// Mock-only shortcut: runs the mapping flight in fast-forward and approves
+  /// the map, so the scenario is READY_FOR_EMERGENCY with a full point cloud.
+  void skipToReady() {
     _initEntities();
-    // Fast-forward the mapping run, so the map and the point cloud are the
-    // result of an actual (simulated) scan.
     _startMapping(silent: true);
     for (var i = 0; i < 6000 && _phase == 'MAPPING'; i++) {
       step(0.05);
@@ -100,15 +106,19 @@ class MockWorld {
     switch (cmd.type) {
       case 'reset':
         reset();
+        _pendingAlerts.add(const Alert(level: 'info', text: 'Scenario gereset'));
       case 'start_mapping':
-        if (_phase != 'ALARM' && _phase != 'MAPPING') {
+        if (_allowed('PRE_MAPPING')) {
           _initEntities();
           _startMapping();
         }
       case 'approve_map':
-        if (_phase == 'MAPPING_COMPLETE') _setPhase('READY_FOR_EMERGENCY');
+        if (_allowed('MAPPING_COMPLETE')) {
+          _setPhase('READY_FOR_EMERGENCY');
+          _pendingAlerts.add(const Alert(level: 'info', text: 'Kaart goedgekeurd'));
+        }
       case 'trigger_alarm':
-        _alarm();
+        if (_allowed('READY_FOR_EMERGENCY')) _alarm();
       case 'ignite':
         final c = cmd.cell;
         if (c != null && _isOpen(c[0], c[1])) {
@@ -126,6 +136,13 @@ class MockWorld {
           _pendingAlerts.add(Alert(level: 'warning', text: 'Verbinding met ${d.id} verbroken: drone landt', targetId: d.id));
         }
     }
+  }
+
+  /// True when the phase is [phase]; otherwise queues the backend's refusal.
+  bool _allowed(String phase) {
+    if (_phase == phase) return true;
+    _pendingAlerts.add(Alert(level: 'warning', text: 'Niet mogelijk in fase $_phase'));
+    return false;
   }
 
   void step(double dt) {
@@ -161,8 +178,13 @@ class MockWorld {
       if (_spreadTimer >= 2.0) {
         _spreadTimer = 0;
         _spread();
+        _replan();
       }
       _discover();
+      _rescue(dt);
+    } else {
+      _escorts.clear();
+      _guide = null;
     }
   }
 
@@ -178,7 +200,20 @@ class MockWorld {
         ],
         persons: [
           for (final p in _persons)
-            Person(id: p.id, x: p.x, y: p.y, status: 'TRAPPED', discovered: p.discovered, priority: p.priority),
+            Person(id: p.id, x: p.x, y: p.y, status: p.status == 'ESCORT_PENDING' ? 'TRAPPED' : p.status, discovered: p.discovered, priority: p.status == 'SAFE' || p.status == 'ESCORTED' ? 0 : p.priority),
+        ],
+        routes: [
+          for (final e in _escorts.where((e) => !e.approaching))
+            RoutePath(
+              id: 'r-escort-${e.person.id}',
+              kind: 'escort',
+              droneId: e.drone.id,
+              points: [
+                [e.drone.x, e.drone.y],
+                ...e.wp.skip(e.next),
+              ],
+            ),
+          if (_guide case final g?) RoutePath(id: 'r-fire', kind: 'firefighter', droneId: g.drone.id, points: g.wp),
         ],
       );
 
@@ -189,6 +224,9 @@ class MockWorld {
     _tick = 0;
     _known.clear();
     _hazards.clear();
+    _escorts.clear();
+    _guide = null;
+    _flared = false;
     _pendingAlerts.clear();
     _cloud.clear();
     _newPoints.clear();
@@ -251,9 +289,14 @@ class MockWorld {
     final fires = _hazards.values.where((h) => h.type == 'fire').toList();
     for (final f in fires) {
       f.intensity = min(1.0, f.intensity + 0.08);
-      if (fires.length < 30 && _rng.nextDouble() < 0.6) {
+      if (fires.length < 60 && _rng.nextDouble() < 0.6) {
         final cx = f.index % width, cy = f.index ~/ width;
-        final n = [[1, 0], [-1, 0], [0, 1], [0, -1]][_rng.nextInt(4)];
+        // Half of the time the fire creeps towards the lab door / corridor,
+        // so it ends up cutting routes (demo of "Route gewijzigd").
+        const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+        final toward = dirs.reduce((a, b) =>
+            pow(cx + a[0] - 32, 2) + pow(cy + a[1] - 12, 2) <= pow(cx + b[0] - 32, 2) + pow(cy + b[1] - 12, 2) ? a : b);
+        final n = _rng.nextBool() ? toward : dirs[_rng.nextInt(4)];
         if (_isOpen(cx + n[0], cy + n[1])) _addFire((cy + n[1]) * width + cx + n[0], 0.3);
       }
     }
@@ -300,9 +343,281 @@ class MockWorld {
       for (final p in _persons.where((p) => !p.discovered)) {
         if (_withinSight(cx0, cy0, (p.x / cellSize).floor(), (p.y / cellSize).floor())) {
           p.discovered = true;
+          p.discoveredAt = _phaseTime;
           final cx = (p.x / cellSize).floor(), cy = (p.y / cellSize).floor();
           _pendingAlerts.add(Alert(level: 'critical', text: 'Persoon gevonden in ${_roomName(cx, cy)}', targetId: p.id));
         }
+      }
+    }
+  }
+
+  // --- rescue: escorts and firefighter guidance -----------------------------
+  //
+  // Same behaviour as the backend's RouteManager: a route is re-planned when
+  // the fire spreads and only announced ("Route gewijzigd", warning, targetId
+  // = drone) when it deviates more than [routeDeviation] from the last
+  // announced one.
+
+  static const routeDeviation = 1.5; // m
+  static const guideAfter = 60.0; // s: latest moment the firefighter guide takes a drone
+  static const escortDelay = 3.0; // s between "person found" and the drone arriving
+
+  static String _dn(String id) {
+    final m = RegExp(r'^cf(\d+)$').firstMatch(id);
+    return m == null ? id : 'Drone ${m.group(1)}';
+  }
+
+  bool _walkable(int cx, int cy) {
+    if (cx < 0 || cy < 0 || cx >= width || cy >= height) return false;
+    final v = map.cellAt(cx, cy);
+    return v == CellType.floor || v == CellType.door || v == CellType.exit;
+  }
+
+  /// Fire cells plus their direct neighbours: routes keep clear of these.
+  Set<int> _fireZone({bool margin = true}) {
+    final out = <int>{};
+    for (final h in _hazards.values.where((h) => h.type == 'fire')) {
+      out.add(h.index);
+      if (!margin) continue;
+      final cx = h.index % width, cy = h.index ~/ width;
+      for (final n in const [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        if (_walkable(cx + n[0], cy + n[1])) out.add((cy + n[1]) * width + cx + n[0]);
+      }
+    }
+    return out;
+  }
+
+  /// Shortest walkable path from (x, y) to the nearest cell where [goal] is
+  /// true, as smoothed waypoints in meters (first = the start itself).
+  List<List<double>>? _plan(double x, double y, bool Function(int, int) goal, Set<int> blocked) {
+    final sx = (x / cellSize).floor(), sy = (y / cellSize).floor();
+    if (!_walkable(sx, sy)) return null;
+    final from = <int, int>{sy * width + sx: -1};
+    final queue = [sy * width + sx];
+    int? end;
+    for (var qi = 0; qi < queue.length; qi++) {
+      final i = queue[qi];
+      final cx = i % width, cy = i ~/ width;
+      if (goal(cx, cy)) {
+        end = i;
+        break;
+      }
+      for (final n in const [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        final nx = cx + n[0], ny = cy + n[1];
+        final ni = ny * width + nx;
+        if (!_walkable(nx, ny) || from.containsKey(ni)) continue;
+        if (blocked.contains(ni) && !goal(nx, ny)) continue;
+        from[ni] = i;
+        queue.add(ni);
+      }
+    }
+    if (end == null) return null;
+    final cells = <int>[];
+    for (var i = end; i != -1; i = from[i]!) {
+      cells.add(i);
+    }
+    final pts = [
+      for (final i in cells.reversed) [_c(i % width), _c(i ~/ width)],
+    ];
+    pts[0] = [x, y];
+    // String pulling: skip waypoints while the straight line stays walkable.
+    bool clear(List<double> a, List<double> b) {
+      final n = (sqrt(pow(b[0] - a[0], 2) + pow(b[1] - a[1], 2)) / (cellSize / 4)).ceil();
+      for (var k = 1; k < n; k++) {
+        final t = k / n;
+        if (!_walkable(((a[0] + (b[0] - a[0]) * t) / cellSize).floor(), ((a[1] + (b[1] - a[1]) * t) / cellSize).floor())) {
+          return false;
+        }
+      }
+      return true;
+    }
+
+    final out = [pts.first];
+    var i = 0;
+    while (i < pts.length - 1) {
+      var j = pts.length - 1;
+      while (j > i + 1 && !clear(pts[i], pts[j])) {
+        j--;
+      }
+      out.add(pts[j]);
+      i = j;
+    }
+    return out;
+  }
+
+  /// Route to the nearest exit, around the fire when possible.
+  List<List<double>>? _planToExit(double x, double y) {
+    bool isExit(int cx, int cy) => map.cellAt(cx, cy) == CellType.exit;
+    return _plan(x, y, isExit, _fireZone()) ?? _plan(x, y, isExit, const {});
+  }
+
+  /// Firefighter route: from a safe exit (not next to the fire) to a spot
+  /// near the nearest discovered fire. Of the safe exits the one closest to the
+  /// fire; when none is safe, the one furthest from it.
+  List<List<double>>? _planGuide() {
+    final fires = _hazards.values.where((h) => h.type == 'fire' && h.discovered).toList();
+    if (fires.isEmpty) return null;
+    final all = _hazards.values.where((h) => h.type == 'fire').toList();
+    double d2(int ex, int ey, _Hz h) => (pow(ex - h.index % width, 2) + pow(ey - h.index ~/ width, 2)).toDouble();
+    double nearestFire(List<int> e) => all.map((h) => d2(e[0], e[1], h)).reduce(min);
+    const safeCells = 5; // an exit closer than this to any fire is on fire
+    final safe = map.exits.where((e) => nearestFire(e) >= safeCells * safeCells).toList();
+    final first = fires.first;
+    final exit = safe.isNotEmpty
+        ? safe.reduce((a, b) => d2(a[0], a[1], first) <= d2(b[0], b[1], first) ? a : b)
+        : map.exits.reduce((a, b) => nearestFire(a) >= nearestFire(b) ? a : b);
+    final target = fires.reduce((a, b) => d2(exit[0], exit[1], a) <= d2(exit[0], exit[1], b) ? a : b);
+    final tx = target.index % width, ty = target.index ~/ width;
+    bool near(int cx, int cy) => pow(cx - tx, 2) + pow(cy - ty, 2) <= 9; // ≤ 1.5 m from the fire
+    return _plan(_c(exit[0]), _c(exit[1]), near, _fireZone(margin: false).difference({target.index}));
+  }
+
+  /// Largest distance from a vertex of [to] to the polyline [from].
+  static double _deviation(List<List<double>> from, List<List<double>> to) {
+    double segDist(List<double> p, List<double> a, List<double> b) {
+      final dx = b[0] - a[0], dy = b[1] - a[1];
+      final l2 = dx * dx + dy * dy;
+      final t = l2 == 0 ? 0.0 : (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l2).clamp(0.0, 1.0);
+      return sqrt(pow(p[0] - (a[0] + t * dx), 2) + pow(p[1] - (a[1] + t * dy), 2));
+    }
+
+    var worst = 0.0;
+    for (final p in to) {
+      var best = double.infinity;
+      for (var i = 0; i + 1 < from.length; i++) {
+        best = min(best, segDist(p, from[i], from[i + 1]));
+      }
+      if (from.length == 1) best = sqrt(pow(p[0] - from[0][0], 2) + pow(p[1] - from[0][1], 2));
+      worst = max(worst, best);
+    }
+    return worst;
+  }
+
+  void _rescue(double dt) {
+    // A drone that lost its link / was sent home releases its task.
+    _escorts.removeWhere((e) {
+      if (e.drone.mode == 'ESCORTING_PERSON') return false;
+      e.person
+        ..status = 'TRAPPED'
+        ..discoveredAt = _phaseTime;
+      return true;
+    });
+    if (_guide != null && _guide!.drone.mode != 'GUIDING_FIREFIGHTERS') _guide = null;
+
+    final fireKnown = _hazards.values.any((h) => h.type == 'fire' && h.discovered);
+    // The search for persons comes first: the guide only takes a drone once
+    // everyone is found (or after a while), otherwise a room is never visited.
+    final searchDone = _persons.every((p) => p.discovered) || _phaseTime > guideAfter;
+    if (_guide == null && fireKnown && searchDone) {
+      final wp = _planGuide();
+      final free = _drones.where((d) => d.mode == 'SCANNING' && d.airborne).toList();
+      if (wp != null && free.isNotEmpty) {
+        final d = free.reduce((a, b) => _d2(a, wp.first) <= _d2(b, wp.first) ? a : b);
+        final lead = _plan(d.x, d.y, (cx, cy) => (cx * cellSize - wp.first[0]).abs() < cellSize && (cy * cellSize - wp.first[1]).abs() < cellSize, const {});
+        d.guide([...(lead ?? [[d.x, d.y]]), ...wp]);
+        _guide = _Guide(d, wp);
+        _pendingAlerts.add(Alert(level: 'info', text: '${_dn(d.id)} leidt de brandweer naar de brand', targetId: d.id));
+      }
+    }
+
+    // Most urgent person first (lowest priority number).
+    final waiting = _persons.where((p) => p.discovered && p.status == 'TRAPPED' && _phaseTime - p.discoveredAt >= escortDelay).toList()
+      ..sort((a, b) => a.priority.compareTo(b.priority));
+    for (final p in waiting) {
+      final free = _drones.where((d) => d.mode == 'SCANNING' && d.airborne).toList();
+      if (free.isEmpty) break;
+      final d = free.reduce((a, b) => _d2(a, [p.x, p.y]) <= _d2(b, [p.x, p.y]) ? a : b);
+      final cx = (p.x / cellSize).floor(), cy = (p.y / cellSize).floor();
+      final to = _plan(d.x, d.y, (x, y) => x == cx && y == cy, const {});
+      if (to == null) continue;
+      d.escort(to);
+      p.status = 'ESCORT_PENDING';
+      _escorts.add(_Escort(p, d));
+      _pendingAlerts.add(Alert(level: 'info', text: '${_dn(d.id)} gaat naar persoon ${p.id}', targetId: p.id));
+    }
+    for (final e in _escorts.toList()) {
+      if (e.approaching) {
+        if (!e.drone.idle) continue;
+        final wp = _planToExit(e.person.x, e.person.y);
+        if (wp == null) {
+          e.person.status = 'TRAPPED';
+          e.person.discoveredAt = _phaseTime;
+          e.drone.resumePatrol();
+          _escorts.remove(e);
+          continue;
+        }
+        e.approaching = false;
+        if (!_flared) {
+          // Scripted beat for the demo: the fire breaks out across the east
+          // end of the corridor, so the first escort has to go the other way.
+          _flared = true;
+          for (var cy = 10; cy <= 13; cy++) {
+            _addFire(cy * width + 36, 0.7);
+          }
+        }
+        e.person.status = 'ESCORTED';
+        e.wp = e.announced = wp;
+        e.next = 1;
+        _pendingAlerts.add(Alert(level: 'info', text: 'Persoon ${e.person.id} wordt naar de uitgang begeleid', targetId: e.person.id));
+        continue;
+      }
+      if (_follow(e, dt)) {
+        e.person.status = 'SAFE';
+        e.drone.resumePatrol();
+        _escorts.remove(e);
+        _pendingAlerts.add(Alert(level: 'info', text: 'Persoon ${e.person.id} is in veiligheid', targetId: e.person.id));
+      }
+    }
+  }
+
+  static double _d2(_MockDrone d, List<double> p) => pow(d.x - p[0], 2) + pow(d.y - p[1], 2).toDouble();
+
+  /// Moves the escorting drone (and the person with it) along the route.
+  /// True when the exit is reached.
+  bool _follow(_Escort e, double dt) {
+    var budget = speed * 0.9 * dt;
+    final d = e.drone;
+    while (budget > 0 && e.next < e.wp.length) {
+      final t = e.wp[e.next];
+      final dx = t[0] - d.x, dy = t[1] - d.y;
+      final dist = sqrt(dx * dx + dy * dy);
+      if (dist > 1e-3) d.yaw = atan2(dy, dx) * 180 / pi;
+      if (dist <= budget) {
+        d.x = t[0];
+        d.y = t[1];
+        budget -= dist;
+        e.next++;
+      } else {
+        d.x += dx / dist * budget;
+        d.y += dy / dist * budget;
+        budget = 0;
+      }
+    }
+    e.person
+      ..x = d.x
+      ..y = d.y;
+    return e.next >= e.wp.length;
+  }
+
+  /// Re-plans every route after the fire changed; announces a route only when
+  /// it deviates significantly from the last announced one.
+  void _replan() {
+    if (_phase != 'ALARM') return;
+    for (final e in _escorts.where((e) => !e.approaching)) {
+      final fresh = _planToExit(e.drone.x, e.drone.y);
+      if (fresh == null) continue;
+      if (_deviation(e.announced, fresh) > routeDeviation) {
+        e.wp = e.announced = fresh;
+        e.next = 1;
+        _pendingAlerts.add(Alert(level: 'warning', text: 'Route gewijzigd', targetId: e.drone.id));
+      }
+    }
+    if (_guide case final g?) {
+      final fresh = _planGuide();
+      if (fresh != null && _deviation(g.announced, fresh) > routeDeviation) {
+        g.wp = g.announced = fresh;
+        g.drone.guide(fresh);
+        _pendingAlerts.add(Alert(level: 'warning', text: 'Route gewijzigd', targetId: g.drone.id));
       }
     }
   }
@@ -496,11 +811,34 @@ class _Hz {
 
 class _MockPerson {
   final String id;
-  final double x, y;
+  double x, y;
   final int priority;
   bool discovered = false;
+  double discoveredAt = 0; // _phaseTime when found
+
+  /// TRAPPED | ESCORT_PENDING (drone on its way, still TRAPPED on the wire) | ESCORTED | SAFE
+  String status = 'TRAPPED';
 
   _MockPerson(this.id, this.x, this.y, this.priority);
+}
+
+class _Escort {
+  final _MockPerson person;
+  final _MockDrone drone;
+  bool approaching = true; // drone still flying to the person
+  List<List<double>> wp = const [];
+  List<List<double>> announced = const [];
+  int next = 1; // index in [wp] the drone is heading to
+
+  _Escort(this.person, this.drone);
+}
+
+class _Guide {
+  final _MockDrone drone;
+  List<List<double>> wp;
+  List<List<double>> announced;
+
+  _Guide(this.drone, this.wp) : announced = wp;
 }
 
 class _MockDrone {
@@ -538,6 +876,33 @@ class _MockDrone {
       final z = mapping ? (i.isEven ? 0.7 : 1.8) : 1.2;
       _queue.add([MockWorld._c(c[0]), MockWorld._c(c[1]), z]);
     }
+  }
+
+  bool get idle => _queue.isEmpty;
+
+  /// Fly along [pts] (meters) to a person.
+  void escort(List<List<double>> pts) {
+    mode = 'ESCORTING_PERSON';
+    _patrol = false;
+    _queue
+      ..clear()
+      ..addAll([for (final p in pts.skip(1)) [p[0], p[1], 1.2]]);
+  }
+
+  /// Fly along [pts] to the firefighters' meeting point, then hover.
+  void guide(List<List<double>> pts) {
+    mode = 'GUIDING_FIREFIGHTERS';
+    _patrol = false;
+    _queue
+      ..clear()
+      ..addAll([for (final p in pts.skip(1)) [p[0], p[1], 1.2]]);
+  }
+
+  void resumePatrol() {
+    mode = 'SCANNING';
+    _patrol = true;
+    _queue.clear();
+    _queuePath(false);
   }
 
   void returnHome() {
@@ -599,6 +964,8 @@ class _MockDrone {
           yaw = 90;
         case 'LANDING':
           mode = 'LANDED';
+        case 'ESCORTING_PERSON' || 'GUIDING_FIREFIGHTERS':
+          break; // the world drives / the drone hovers
         case _ when _patrol:
           _queuePath(false); // keep patrolling during the alarm
         case _:

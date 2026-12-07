@@ -12,17 +12,20 @@ public class CommandService : ICommandService
     private readonly ISimulationStateRepository _state;
     private readonly IDroneRegistry _registry;
     private readonly IDroneControl _drones;
+    private readonly ScenarioRunner _runner;
     private readonly ILogger<CommandService> _logger;
 
     public CommandService(
         ISimulationStateRepository state,
         IDroneRegistry registry,
         IDroneControl drones,
+        ScenarioRunner runner,
         ILogger<CommandService> logger)
     {
         _state = state;
         _registry = registry;
         _drones = drones;
+        _runner = runner;
         _logger = logger;
     }
 
@@ -47,10 +50,7 @@ public class CommandService : ICommandService
 
             case CommandType.Ignite:
                 if (cmd.Cell is not { Length: 2 }) return null;
-                _state.Mutate(w => w.Hazards.Add(new Hazard
-                {
-                    CellX = cmd.Cell[0], CellY = cmd.Cell[1], Type = HazardType.Fire, Intensity = 0.5
-                }));
+                _runner.Ignite(cmd.Cell[0], cmd.Cell[1]); // lands in the world on the next tick
                 return new AlertDto(AlertLevel.Warning, $"Brand gestart op [{cmd.Cell[0]},{cmd.Cell[1]}]");
 
             case CommandType.LandAll:
@@ -67,6 +67,7 @@ public class CommandService : ICommandService
 
             case CommandType.Reset:
                 _state.Reset();
+                _runner.Reset();
                 _registry.RestoreAllLinks();
                 return new AlertDto(AlertLevel.Info, "Scenario gereset");
 

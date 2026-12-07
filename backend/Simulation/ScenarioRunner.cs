@@ -1,0 +1,197 @@
+using System.Collections.Concurrent;
+using Ignis.Backend.DTOs;
+using Ignis.Backend.Interfaces;
+using Ignis.Backend.Models.Enums;
+
+namespace Ignis.Backend.Simulation;
+
+/// <summary>What one simulation step produced; the worker copies it into the shared state.</summary>
+public record RunnerOutput(
+    IReadOnlyList<AlertDto> Alerts,
+    bool MappingComplete,
+    double Coverage,
+    IReadOnlyList<int> KnownCells,
+    IReadOnlyList<HazardDto> Hazards,
+    IReadOnlyList<PersonDto> Persons,
+    IReadOnlyList<RouteDto> Routes,
+    IReadOnlyDictionary<string, DroneMode> Modes,
+    IReadOnlyDictionary<string, SensorReading> Sensors)
+{
+    public static readonly RunnerOutput Empty = new(
+        Array.Empty<AlertDto>(), false, 0, Array.Empty<int>(), Array.Empty<HazardDto>(), Array.Empty<PersonDto>(),
+        Array.Empty<RouteDto>(), new Dictionary<string, DroneMode>(), new Dictionary<string, SensorReading>());
+}
+
+/// <summary>
+/// Runs the whole scenario on top of the <see cref="Scenario"/> world and the missions, one step per sim tick:
+/// MAPPING: mapping lanes + coverage (then asks for MAPPING_COMPLETE);
+/// ALARM: fire/smoke/heat/gas spread, detection + alerts, search zones, escorts, battery/lost hand-over, door beacons.
+/// It only talks to <see cref="IDroneControl"/>, so it works with the mock drones and with real drones alike.
+/// Thread-safe for the commands <see cref="Ignite"/> and <see cref="Reset"/> (applied at the start of the next step).
+/// </summary>
+public class ScenarioRunner
+{
+    private readonly MapDto _map;
+    private readonly IDroneControl _control;
+    private readonly int _seed;
+    private readonly SemaphoreSlim _gate = new(1, 1);
+    private readonly ConcurrentQueue<(int Cx, int Cy)> _ignites = new();
+    private volatile bool _resetRequested;
+
+    private readonly Dictionary<string, (double X, double Y, double Z)> _homes = new();
+    private readonly SensorModel _sensors = new();
+    private Scenario? _scenario;
+    private MappingScanner _scanner = new();
+    private Detection _detection = new();
+    private AlertBuilder _alertBuilder;
+    private PriorityService _priority = new();
+    private MappingMission? _mapping;
+    private AlarmMission? _alarm;
+    private EscortMission? _escort;
+    private BatteryMonitor? _battery;
+    private FireDoorBeaconMission? _beacon;
+    private bool _mappingReported;
+    private Phase _lastPhase = Phase.PreMapping;
+
+    /// <summary>Set when the scenario could not be built from the map (e.g. rooms "room3"/"lab" are missing).</summary>
+    public string? Error { get; private set; }
+
+    public ScenarioRunner(MapDto map, IDroneControl control, int seed = 42)
+    {
+        _map = map;
+        _control = control;
+        _seed = seed;
+        _alertBuilder = new AlertBuilder(map);
+        Initialize();
+    }
+
+    /// <summary>Live ignition from the operator ("ignite" command).</summary>
+    public void Ignite(int cx, int cy) => _ignites.Enqueue((cx, cy));
+
+    /// <summary>Back to the start (the "reset" command).</summary>
+    public void Reset() => _resetRequested = true;
+
+    private void Initialize()
+    {
+        try
+        {
+            _scenario = new Scenario(_map, _seed);
+            Error = null;
+        }
+        catch (Exception ex)
+        {
+            _scenario = null;
+            Error = ex.Message;
+        }
+        _scanner = new MappingScanner();
+        _detection = new Detection();
+        _alertBuilder = new AlertBuilder(_map);
+        _priority = new PriorityService();
+        _mapping = null; _alarm = null; _escort = null; _battery = null; _beacon = null;
+        _mappingReported = false;
+        while (_ignites.TryDequeue(out _)) { }
+    }
+
+    public async Task<RunnerOutput> StepAsync(double dtSeconds, Phase phase, IReadOnlyList<DronePose> poses, CancellationToken ct = default)
+    {
+        await _gate.WaitAsync(ct);
+        try
+        {
+            foreach (var p in poses) _homes.TryAdd(p.Id, (p.X, p.Y, p.Z));
+
+            if (_resetRequested) { _resetRequested = false; Initialize(); }
+            if (phase == Phase.PreMapping && _lastPhase != Phase.PreMapping) Initialize();
+            _lastPhase = phase;
+            if (_scenario is null) return RunnerOutput.Empty;
+
+            var world = _scenario.World;
+            while (_ignites.TryDequeue(out var c)) _scenario.Ignite(c.Cx, c.Cy);
+
+            var alerts = new List<AlertDto>();
+            var modes = new Dictionary<string, DroneMode>();
+            var mappingComplete = false;
+
+            switch (phase)
+            {
+                case Phase.Mapping:
+                    if (_mapping is null && poses.Count > 0)
+                    {
+                        _mapping = new MappingMission(world, _control);
+                        _mapping.Start(poses);
+                    }
+                    if (_mapping is not null)
+                    {
+                        _scanner.Scan(world, poses);
+                        await _mapping.TickAsync(poses, ct);
+                        if (_mapping.IsComplete && !_mappingReported) { _mappingReported = true; mappingComplete = true; }
+                    }
+                    break;
+
+                case Phase.Alarm:
+                    await AlarmStepAsync(_scenario, dtSeconds, poses, alerts, modes, ct);
+                    break;
+            }
+
+            var sensors = poses.ToDictionary(p => p.Id, p => _sensors.Read(world, p));
+            return new RunnerOutput(
+                alerts, mappingComplete, world.Coverage, world.KnownCells,
+                world.ToHazardDtos(),
+                world.Persons.Select(p => new PersonDto(p.Id, p.X, p.Y, p.Status, p.Discovered, p.Priority)).ToList(),
+                BuildRoutes(poses),
+                modes, sensors);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    private async Task AlarmStepAsync(Scenario scenario, double dt, IReadOnlyList<DronePose> poses,
+        List<AlertDto> alerts, Dictionary<string, DroneMode> modes, CancellationToken ct)
+    {
+        var world = scenario.World;
+
+        if (_alarm is null && poses.Count > 0)
+        {
+            scenario.StartFire();
+            _alarm = new AlarmMission(world, _map, _control);
+            _escort = new EscortMission(world, _control);
+            _battery = new BatteryMonitor(_escort, _alarm);
+            _beacon = new FireDoorBeaconMission(world, _map, _control, isAvailable: FireDoorBeaconMission.WhenIdle(_alarm, _escort));
+            foreach (var (id, h) in _homes)
+            {
+                _escort.SetHome(id, h.X, h.Y, h.Z);
+                _beacon.SetHome(id, h.X, h.Y, h.Z);
+            }
+            _alarm.Start(poses);
+        }
+        if (_alarm is null || _escort is null || _battery is null || _beacon is null) return;
+
+        scenario.Hazards.Advance(dt);
+        _priority.Update(world, dt);
+        alerts.AddRange(_alertBuilder.FromDetection(_detection.Detect(world, poses)));
+        alerts.AddRange(await _battery.TickAsync(poses, ct));
+        alerts.AddRange(await _escort.TickAsync(dt, poses, ct));
+        await _alarm.TickAsync(poses, ct);
+        alerts.AddRange(await _beacon.TickAsync(poses, ct));
+
+        foreach (var p in poses)
+        {
+            var mode = _escort.ModeOf(p.Id) ?? _beacon.ModeOf(p.Id) ?? (p.Lost ? (DroneMode?)null : _alarm.ModeOf(p.Id, p.Airborne));
+            if (mode is { } m) modes[p.Id] = m;
+        }
+    }
+
+    private IReadOnlyList<RouteDto> BuildRoutes(IReadOnlyList<DronePose> poses)
+    {
+        if (_escort is null) return Array.Empty<RouteDto>();
+        var routes = new List<RouteDto>();
+        foreach (var p in poses.OrderBy(p => p.Id, StringComparer.Ordinal))
+        {
+            var points = _escort.RouteOf(p.Id);
+            if (points.Count >= 2)
+                routes.Add(new RouteDto($"escort-{p.Id}", RouteKind.Escort, p.Id, points.Select(pt => new[] { pt.X, pt.Y }).ToList()));
+        }
+        return routes;
+    }
+}

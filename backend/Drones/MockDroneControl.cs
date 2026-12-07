@@ -11,7 +11,7 @@ namespace Ignis.Backend.Drones;
 /// </summary>
 public class MockDroneControl : BackgroundService, IDroneControl, IHeartbeatTarget
 {
-    public static readonly string[] DefaultIds = { "cf2", "cf3" };
+    public static readonly string[] DefaultIds = { "cf1", "cf2", "cf3" };
     private const double VerticalSpeed = 0.5; // m/s for takeoff / land
     private static readonly TimeSpan HeartbeatTimeout = TimeSpan.FromSeconds(2);
 
@@ -112,6 +112,16 @@ public class MockDroneControl : BackgroundService, IDroneControl, IHeartbeatTarg
             if (_drones.TryGetValue(id, out var m)) m.Led = rgb;
         }
         return Task.CompletedTask;
+    }
+
+    /// <summary>Current poses of the fake drones (airborne = hovering or flying above 0.5 m). For the autonomy missions and tests.</summary>
+    public IReadOnlyList<Ignis.Backend.Simulation.DronePose> Poses()
+    {
+        lock (_lock)
+            return _drones.Values.OrderBy(m => m.Id, StringComparer.Ordinal)
+                .Select(m => new Ignis.Backend.Simulation.DronePose(
+                    m.Id, m.X, m.Y, m.Z, m.Z > 0.5 && m.Hl is HlState.TakingOff or HlState.Flying, m.Yaw, m.Battery))
+                .ToList();
     }
 
     // --- Heartbeats ------------------------------------------------------
