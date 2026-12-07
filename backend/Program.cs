@@ -1,10 +1,10 @@
-using FireDrone.Backend.Config;
-using FireDrone.Backend.Endpoints;
-using FireDrone.Backend.Hubs;
-using FireDrone.Backend.Interfaces;
-using FireDrone.Backend.Repositories;
-using FireDrone.Backend.Services;
-using FireDrone.Backend.Workers;
+using Ignis.Backend.Config;
+using Ignis.Backend.Endpoints;
+using Ignis.Backend.Hubs;
+using Ignis.Backend.Interfaces;
+using Ignis.Backend.Repositories;
+using Ignis.Backend.Services;
+using Ignis.Backend.Workers;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -15,11 +15,13 @@ builder.Services.Configure<SimulationOptions>(builder.Configuration.GetSection("
 
 // Repositories (in-memory state = single source of truth)
 builder.Services.AddSingleton<IBuildingRepository, BuildingRepository>();
+builder.Services.AddSingleton<ISimulationStateRepository, SimulationStateRepository>();
 
 // Services (domain logic)
 builder.Services.AddSingleton<IRoutingService, RoutingService>();
+builder.Services.AddSingleton<ICommandService, CommandService>();
 
-// Background loop (sim tick -> SignalR broadcast)
+// Background loop (10 Hz sim tick -> SignalR "State" broadcast)
 builder.Services.AddHostedService<SimulationWorker>();
 
 builder.Services.AddSignalR();
@@ -36,11 +38,12 @@ var app = builder.Build();
 if (app.Environment.IsDevelopment())
 {
     app.UseCors("DevOpen");
+    app.UseStaticFiles(); // wwwroot/hub-test.html
 }
 
 // Endpoints (Minimal API)
-app.MapGet("/", () => "FireDrone backend running");
+app.MapGet("/", () => "Ignis backend running");
 app.MapBuildingEndpoints();
-app.MapHub<SimulationHub>("/hubs/simulation");
+app.MapHub<SimulationHub>("/hub");
 
 app.Run();

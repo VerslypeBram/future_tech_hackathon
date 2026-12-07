@@ -1,6 +1,6 @@
-using FireDrone.Backend.Interfaces;
+using Ignis.Backend.Interfaces;
 
-namespace FireDrone.Backend.Endpoints;
+namespace Ignis.Backend.Endpoints;
 
 public static class BuildingEndpoints
 {

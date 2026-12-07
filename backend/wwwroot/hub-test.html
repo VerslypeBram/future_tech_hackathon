@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+  <meta charset="utf-8">
+  <title>Ignis hub test</title>
+  <script src="https://cdn.jsdelivr.net/npm/@microsoft/signalr@8/dist/browser/signalr.min.js"></script>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 2rem; }
+    button { margin: .2rem; padding: .4rem .8rem; }
+    pre { background: #111; color: #0f0; padding: 1rem; max-height: 40vh; overflow: auto; }
+  </style>
+</head>
+<body>
+  <h1>Ignis /hub test</h1>
+  <p>Status: <b id="status">verbinden...</b> · State ontvangen: <b id="count">0</b> (≈10/s)</p>
+
+  <div>
+    <button onclick="send('StartMapping')">StartMapping</button>
+    <button onclick="send('ApproveMap')">ApproveMap</button>
+    <button onclick="send('StartFireAlarm')">StartFireAlarm</button>
+    <button onclick="send('StartEscort')">StartEscort</button>
+    <button onclick="send('LandAll')">LandAll</button>
+    <button onclick="send('Reset')">Reset</button>
+    <button onclick="telemetry()">Fake telemetry cf1</button>
+  </div>
+
+  <h3>Map</h3>
+  <pre id="map"></pre>
+  <h3>Laatste State</h3>
+  <pre id="state"></pre>
+  <h3>Log</h3>
+  <pre id="log"></pre>
+
+  <script>
+    const $ = id => document.getElementById(id);
+    const log = msg => $("log").textContent = new Date().toLocaleTimeString() + "  " + msg + "\n" + $("log").textContent;
+    let count = 0;
+
+    const conn = new signalR.HubConnectionBuilder()
+      .withUrl("/hub")
+      .withAutomaticReconnect()
+      .build();
+
+    conn.on("Map", map => { $("map").textContent = JSON.stringify(map, null, 2); log("Map ontvangen"); });
+    conn.on("State", s => { $("count").textContent = ++count; $("state").textContent = JSON.stringify(s, null, 2); });
+    conn.on("Command", c => log("Command terug: " + JSON.stringify(c)));
+
+    conn.onreconnecting(() => $("status").textContent = "herverbinden...");
+    conn.onreconnected(() => $("status").textContent = "verbonden");
+    conn.onclose(() => $("status").textContent = "verbroken");
+
+    conn.start()
+      .then(() => { $("status").textContent = "verbonden"; log("Verbonden met /hub"); })
+      .catch(e => { $("status").textContent = "fout"; log("Fout: " + e); });
+
+    function send(type) {
+      conn.invoke("Command", { type }).then(() => log("Command verstuurd: " + type)).catch(e => log("Fout: " + e));
+    }
+
+    function telemetry() {
+      const t = { droneId: "cf1", x: Math.random() * 5, y: Math.random() * 3, z: 1, battery: 0.9, state: "flying" };
+      conn.invoke("SendTelemetry", t).then(() => log("Telemetry verstuurd")).catch(e => log("Fout: " + e));
+    }
+  </script>
+</body>
+</html>

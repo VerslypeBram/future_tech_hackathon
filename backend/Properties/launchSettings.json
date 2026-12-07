@@ -1,6 +1,6 @@
 {
   "profiles": {
-    "FireDrone.Backend": {
+    "Ignis.Backend": {
       "commandName": "Project",
       "launchBrowser": false,
       "applicationUrl": "http://0.0.0.0:5000",

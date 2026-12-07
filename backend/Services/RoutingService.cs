@@ -1,6 +1,6 @@
-using FireDrone.Backend.Interfaces;
+using Ignis.Backend.Interfaces;
 
-namespace FireDrone.Backend.Services;
+namespace Ignis.Backend.Services;
 
 /// <summary>TODO: A* / BFS over the grid, avoiding fire cells.</summary>
 public class RoutingService : IRoutingService

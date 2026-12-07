@@ -1,6 +1,6 @@
-using FireDrone.Backend.Models.Entities;
+using Ignis.Backend.Models.Entities;
 
-namespace FireDrone.Backend.Interfaces;
+namespace Ignis.Backend.Interfaces;
 
 public interface IBuildingRepository
 {

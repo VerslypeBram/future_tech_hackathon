@@ -1,10 +1,10 @@
 using System.Text.Json;
-using FireDrone.Backend.Config;
-using FireDrone.Backend.Interfaces;
-using FireDrone.Backend.Models.Entities;
+using Ignis.Backend.Config;
+using Ignis.Backend.Interfaces;
+using Ignis.Backend.Models.Entities;
 using Microsoft.Extensions.Options;
 
-namespace FireDrone.Backend.Repositories;
+namespace Ignis.Backend.Repositories;
 
 /// <summary>Loads the building grid JSON once and keeps it in memory.</summary>
 public class BuildingRepository : IBuildingRepository

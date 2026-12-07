@@ -1,4 +1,4 @@
-namespace FireDrone.Backend.Models.Enums;
+namespace Ignis.Backend.Models.Enums;
 
 public enum CellType
 {

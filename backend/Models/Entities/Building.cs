@@ -1,4 +1,4 @@
-namespace FireDrone.Backend.Models.Entities;
+namespace Ignis.Backend.Models.Entities;
 
 /// <summary>One floor loaded from the grid JSON.</summary>
 public class Building

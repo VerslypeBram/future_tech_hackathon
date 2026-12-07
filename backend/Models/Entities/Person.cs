@@ -1,4 +1,4 @@
-namespace FireDrone.Backend.Models.Entities;
+namespace Ignis.Backend.Models.Entities;
 
 public class Person
 {

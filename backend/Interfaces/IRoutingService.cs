@@ -1,4 +1,4 @@
-namespace FireDrone.Backend.Interfaces;
+namespace Ignis.Backend.Interfaces;
 
 public interface IRoutingService
 {

@@ -1,4 +1,4 @@
-namespace FireDrone.Backend.Config;
+namespace Ignis.Backend.Config;
 
 /// <summary>Bound from the "Simulation" section in appsettings.json.</summary>
 public class SimulationOptions

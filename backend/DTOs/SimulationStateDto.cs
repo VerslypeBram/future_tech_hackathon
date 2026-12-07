@@ -1,11 +1,19 @@
-using FireDrone.Backend.Models.Entities;
-using FireDrone.Backend.Models.Enums;
+using Ignis.Backend.Models.Enums;
 
-namespace FireDrone.Backend.DTOs;
+namespace Ignis.Backend.DTOs;
 
-/// <summary>Snapshot pushed to viewer + tablet app on every tick.</summary>
+/// <summary>Snapshot broadcast as "State" at 10 Hz to all clients.</summary>
 public record SimulationStateDto(
+    long Tick,
+    DateTimeOffset Timestamp,
     ScenarioPhase Phase,
-    IReadOnlyList<Drone> Drones,
-    IReadOnlyList<FireCell> Fire,
-    IReadOnlyList<Person> Persons);
+    bool MapApproved,
+    IReadOnlyList<DroneDto> Drones,
+    IReadOnlyList<FireCellDto> Fire,
+    IReadOnlyList<PersonDto> Persons);
+
+public record DroneDto(string Id, double X, double Y, double Z, double Battery, string State);
+
+public record FireCellDto(int X, int Y, double Intensity, double Smoke);
+
+public record PersonDto(string Id, double X, double Y, bool Detected, bool Evacuated);

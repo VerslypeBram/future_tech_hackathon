@@ -1,4 +1,4 @@
-# Backend (ASP.NET Core Minimal API + SignalR)
+# Ignis backend (ASP.NET Core Minimal API + SignalR)
 
 Single source of truth voor gebouw, brand, personen, routing en detectie.
 
@@ -12,7 +12,23 @@ dotnet run
 Luistert op `http://0.0.0.0:5000` (ook bereikbaar vanaf tablet/drones op het LAN). CORS staat volledig open in Development.
 
 - REST: `GET /api/building`
-- SignalR hub: `/hubs/simulation`
+- SignalR hub: `/hub`
+
+### Hub testen
+
+Start de backend en open `http://localhost:5000/hub-test.html` (alleen in Development).
+
+### SignalR-contract (`/hub`)
+
+| Richting | Naam | Payload | Wanneer |
+|---|---|---|---|
+| server → client | `Map` | `Building` | 1x bij connect |
+| server → client | `State` | `SimulationStateDto` | 10 Hz (elke 100 ms) |
+| server → client | `Command` | `CommandDto` | doorgestuurd na een geldig commando |
+| client → server | `Command` | `CommandDto` `{ type, droneId?, payload? }` | tablet/viewer |
+| client → server | `SendTelemetry` | `DroneTelemetryDto` | drone-laag |
+
+Commando's: `StartMapping`, `ApproveMap`, `StartFireAlarm`, `StartEscort`, `LandAll`, `Reset`.
 
 ## Mappenstructuur
 
