@@ -4,7 +4,8 @@ using Ignis.Backend.Models.Enums;
 namespace Ignis.Backend.Simulation;
 
 /// <summary>A drone as the detection logic sees it. Airborne = flying (not docked/landed).</summary>
-public record DronePose(string Id, double X, double Y, double Z, bool Airborne);
+/// <summary>Yaw in degrees (0 = +x axis, counter-clockwise), as in telemetry.</summary>
+public record DronePose(string Id, double X, double Y, double Z, bool Airborne, double Yaw = 0);
 
 /// <summary>What became known to the firefighters during this tick.</summary>
 public record DetectionResult(
