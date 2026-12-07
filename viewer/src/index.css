@@ -17,3 +17,17 @@ body { font-family: system-ui, sans-serif; background: #eef1f5; }
 .label { background: rgba(255, 255, 255, 0.9); padding: 2px 7px; border-radius: 5px; font-size: 12px; font-weight: 500; color: #333; box-shadow: 0 1px 2px rgba(0,0,0,.15); white-space: nowrap; pointer-events: none; user-select: none; }
 .label.exit { background: #1fbf4f; color: white; font-weight: 700; }
 .label.drone { background: rgba(32, 36, 43, 0.85); color: white; font-size: 11px; }
+
+/* drone label: mode color dot, id, mode, battery bar */
+.dlabel { --c: #8a94a3; display: flex; align-items: center; gap: 6px; padding: 3px 8px 3px 6px; border-radius: 999px; background: rgba(22, 26, 33, 0.82); color: #fff; font-size: 11px; line-height: 1.2; white-space: nowrap; pointer-events: none; user-select: none; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25), inset 0 0 0 1px color-mix(in srgb, var(--c) 55%, transparent); backdrop-filter: blur(3px); transition: box-shadow 0.3s; }
+.dlabel b { font-weight: 650; letter-spacing: 0.02em; }
+.dlabel .dl-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--c); box-shadow: 0 0 6px var(--c); }
+.dlabel .dl-mode { color: color-mix(in srgb, var(--c) 45%, #fff); }
+.dlabel .dl-bat { position: relative; width: 22px; height: 7px; border-radius: 2px; border: 1px solid rgba(255, 255, 255, 0.55); box-sizing: border-box; }
+.dlabel .dl-bat::after { content: ''; position: absolute; right: -3px; top: 1.5px; width: 2px; height: 2px; background: rgba(255, 255, 255, 0.55); }
+.dlabel .dl-bat i { display: block; height: 100%; background: #e5e7eb; border-radius: 1px; }
+.dlabel.low .dl-bat i { background: #f59e0b; }
+.dlabel.compact { padding: 2px 7px 2px 5px; opacity: 0.85; }
+.dlabel.lost { background: rgba(120, 10, 30, 0.88); animation: dl-blink 0.66s steps(1) infinite; }
+.dlabel.lost .dl-mode { color: #fff; font-weight: 600; }
+@keyframes dl-blink { 50% { background: rgba(225, 29, 72, 0.95); box-shadow: 0 0 12px rgba(225, 29, 72, 0.8); } }
