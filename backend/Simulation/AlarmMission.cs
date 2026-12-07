@@ -138,6 +138,41 @@ public class AlarmMission
         }
     }
 
+    /// <summary>
+    /// A drone leaves the search (low battery): its remaining waypoints and rooms go to the airborne drone that has the
+    /// least work left. Returns false when no other drone can take over (the drone then keeps searching).
+    /// </summary>
+    public bool Reassign(string droneId, IReadOnlyList<DronePose> poses, IReadOnlySet<string>? excluded = null)
+    {
+        if (!_drones.TryGetValue(droneId, out var from)) return true;
+        if (from.Done) return true;
+
+        var candidates = poses
+            .Where(p => p.Airborne && p.Id != droneId && _drones.ContainsKey(p.Id) && (excluded is null || !excluded.Contains(p.Id)))
+            .Select(p => (Pose: p, State: _drones[p.Id]))
+            .OrderBy(c => c.State.Waypoints.Count + (c.State.Target is null ? 0 : 1)).ThenBy(c => c.Pose.Id, StringComparer.Ordinal)
+            .ToList();
+        if (candidates.Count == 0) return false;
+
+        var (pose, to) = candidates[0];
+        var open = (from.Target is { } t ? new List<(double X, double Y)> { t } : new()).Concat(from.Waypoints).ToList();
+
+        var last = to.Waypoints.Count > 0 ? to.Waypoints.Last() : to.Target ?? (pose.X, pose.Y);
+        if (open.Count > 0)
+        {
+            foreach (var wp in Navigation.RouteTo(_world, last, open[0])) to.Waypoints.Enqueue(wp);
+            foreach (var wp in open) to.Waypoints.Enqueue(wp);
+        }
+        to.Rooms.AddRange(from.Rooms);
+        to.Done = false;
+
+        from.Waypoints.Clear();
+        from.Target = null;
+        from.Rooms = new();
+        from.Done = true;
+        return true;
+    }
+
     // --- planning -------------------------------------------------------------
 
     /// <summary>A few points along the long axis of the room, each snapped to the nearest cell of the room.</summary>

@@ -105,7 +105,7 @@ public class EscortMissionTests
         var fleet = TwoDrones();
         var mission = new EscortMission(world, fleet);
 
-        var t = await RunUntil(mission, fleet, () => person.Status == PersonStatus.Safe && mission.ActiveEscorts == 0);
+        var t = await RunUntil(mission, fleet, () => person.Status == PersonStatus.Safe && !mission.IsEscorting("cf1"));
 
         Assert.Equal(PersonStatus.Safe, person.Status);
         Assert.True(t < 300, "should finish");
@@ -183,5 +183,93 @@ public class EscortMissionTests
 
         Assert.Equal(2, mission.ActiveEscorts);
         Assert.Equal(PersonStatus.Trapped, world.Persons[2].Status); // p3 has to wait for a free drone
+    }
+
+    [Fact]
+    public async Task Low_battery_hands_the_person_to_another_drone_and_the_first_one_flies_home()
+    {
+        var world = Building();
+        var person = AddPerson(world, 6, 5);
+        var fleet = TwoDrones();
+        var mission = new EscortMission(world, fleet);
+        var battery = new BatteryMonitor(mission);
+
+        var low = false;
+        var t = 0.0;
+        while (t < 300 && person.Status != PersonStatus.Safe)
+        {
+            if (t > 3 && !low) { fleet.SetBattery("cf1", 0.1); low = true; }
+            var poses = fleet.Poses();
+            await battery.TickAsync(poses);
+            await mission.TickAsync(0.1, poses);
+            fleet.Step(0.1);
+            t += 0.1;
+        }
+
+        Assert.Equal(PersonStatus.Safe, person.Status);
+        Assert.Contains("cf1", battery.Recalled);
+
+        for (var i = 0; i < 1500 && mission.ActiveEscorts + (mission.IsReturning("cf1") ? 1 : 0) > 0; i++)
+        {
+            var poses = fleet.Poses();
+            await battery.TickAsync(poses);
+            await mission.TickAsync(0.1, poses);
+            fleet.Step(0.1);
+        }
+        var cf1 = fleet.Poses().First(p => p.Id == "cf1");
+        Assert.True(Math.Abs(cf1.X - 3.0) < 0.5 && Math.Abs(cf1.Y - 3.0) < 0.5); // cf1 is back at its dock
+    }
+
+    [Fact]
+    public async Task Without_a_free_drone_the_low_battery_drone_keeps_the_person_company()
+    {
+        var world = Building();
+        AddPerson(world, 6, 5);
+        var fleet = new FakeFleet();
+        fleet.Add("cf1", 3.0, 3.0, 1.0);
+        var mission = new EscortMission(world, fleet);
+        var battery = new BatteryMonitor(mission);
+
+        await mission.TickAsync(0.1, fleet.Poses());
+        fleet.SetBattery("cf1", 0.1);
+        await battery.TickAsync(fleet.Poses());
+
+        Assert.True(mission.IsEscorting("cf1"));
+        Assert.False(mission.IsReturning("cf1"));
+        Assert.Empty(battery.Recalled);
+    }
+
+    [Fact]
+    public async Task A_drone_with_a_low_battery_is_not_given_a_new_person()
+    {
+        var world = Building();
+        AddPerson(world, 6, 5);
+        var fleet = TwoDrones();
+        fleet.SetBattery("cf1", 0.1); // the nearest drone is nearly empty
+        var mission = new EscortMission(world, fleet);
+
+        await mission.TickAsync(0.1, fleet.Poses());
+
+        Assert.False(mission.IsEscorting("cf1"));
+        Assert.True(mission.IsEscorting("cf2"));
+    }
+
+    [Fact]
+    public async Task An_idle_drone_with_a_low_battery_simply_flies_home()
+    {
+        var world = Building();
+        var fleet = TwoDrones();
+        var mission = new EscortMission(world, fleet);
+        var battery = new BatteryMonitor(mission);
+        await mission.TickAsync(0.1, fleet.Poses()); // remembers the home positions
+        fleet.Add("cf3", 3.0, 3.0, 1.0);
+        await mission.TickAsync(0.1, fleet.Poses());
+
+        fleet.SetBattery("cf3", 0.1);
+        await battery.TickAsync(fleet.Poses());
+
+        Assert.True(mission.IsReturning("cf3"));
+        Assert.Equal(DroneMode.Returning, mission.ModeOf("cf3"));
+        Assert.Contains("cf3", battery.Recalled);
     }
 }

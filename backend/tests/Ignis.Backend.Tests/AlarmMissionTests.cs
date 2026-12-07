@@ -144,4 +144,37 @@ public class AlarmMissionTests
         Assert.Empty(fleet.Log);
         Assert.False(mission.Done);
     }
+
+    [Fact]
+    public async Task A_drone_with_a_low_battery_returns_and_another_drone_searches_its_rooms()
+    {
+        var (world, map) = Building();
+        var fleet = new FakeFleet();
+        fleet.Add("cf1", 2.0, 3.0, 1.0);
+        fleet.Add("cf2", 20.0, 3.0, 1.0);
+        var alarm = new AlarmMission(world, map, fleet);
+        var escort = new EscortMission(world, fleet);
+        var battery = new BatteryMonitor(escort, alarm);
+        alarm.Start(fleet.Poses());
+
+        var t = 0.0;
+        var low = false;
+        while (t < 300 && !(alarm.Done && !escort.IsReturning("cf1")))
+        {
+            if (t > 2 && !low) { fleet.SetBattery("cf1", 0.15); low = true; }
+            var poses = fleet.Poses();
+            await battery.TickAsync(poses);
+            await escort.TickAsync(0.1, poses);
+            await alarm.TickAsync(poses);
+            fleet.Step(0.1);
+            t += 0.1;
+        }
+
+        Assert.True(alarm.Done);
+        Assert.Empty(alarm.ZonesOf("cf1"));
+        Assert.Equal(new[] { "hall", "roomA", "roomB" }, alarm.ZonesOf("cf2").OrderBy(z => z).ToArray());
+        Assert.Contains("cf1", battery.Recalled);
+        var cf1 = fleet.Poses().First(p => p.Id == "cf1");
+        Assert.True(Math.Abs(cf1.X - 2.0) < 0.5 && Math.Abs(cf1.Y - 3.0) < 0.5); // back at its dock
+    }
 }

@@ -12,6 +12,7 @@ public class FakeFleet : IDroneControl
     {
         public double X, Y, Z, Yaw;
         public double TX, TY, TZ, TYaw, Left;
+        public double Battery = 1.0;
     }
 
     private readonly Dictionary<string, D> _d = new();
@@ -20,7 +21,9 @@ public class FakeFleet : IDroneControl
     public void Add(string id, double x, double y, double z) => _d[id] = new D { X = x, Y = y, Z = z, TX = x, TY = y, TZ = z };
 
     public IReadOnlyList<DronePose> Poses()
-        => _d.Select(kv => new DronePose(kv.Key, kv.Value.X, kv.Value.Y, kv.Value.Z, kv.Value.Z > 0.5 && kv.Value.Z < 2.0, kv.Value.Yaw)).ToList();
+        => _d.Select(kv => new DronePose(kv.Key, kv.Value.X, kv.Value.Y, kv.Value.Z, kv.Value.Z > 0.5 && kv.Value.Z < 2.0, kv.Value.Yaw, kv.Value.Battery)).ToList();
+
+    public void SetBattery(string id, double level) => _d[id].Battery = level;
 
     public void Step(double dt)
     {
@@ -136,7 +139,7 @@ public class MappingMissionTests
 
         Assert.True(three.Coverage >= 0.99, $"coverage {three.Coverage:0.000}");
         Assert.True(t3 < t1, $"3 drones {t3:0}s should beat 1 drone {t1:0}s");
-        Assert.All(m3.DroneIds, id => Assert.NotEmpty(f3.Log.Where(l => l == $"go_to {id}")));
+        Assert.All(m3.DroneIds, id => Assert.Contains($"go_to {id}", f3.Log));
     }
 
     [Fact]

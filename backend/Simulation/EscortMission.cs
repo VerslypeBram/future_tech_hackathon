@@ -17,6 +17,8 @@ public record EscortMissionOptions
     /// <summary>LED while leading a person ("follow me"). The ring itself points down on the real drone.</summary>
     public string GuideLed { get; init; } = "#ffffff";
     public string OffLed { get; init; } = "#000000";
+    /// <summary>Drones below this battery level (0..1) are not given a job.</summary>
+    public double LowBattery { get; init; } = 0.20;
 }
 
 /// <summary>
@@ -63,7 +65,10 @@ public class EscortMission
     }
 
     public bool IsEscorting(string droneId) => _byDrone.ContainsKey(droneId);
-    public int ActiveEscorts => _byDrone.Count;
+    public int ActiveEscorts => _byDrone.Values.Count(e => e.Phase != Phase.Return);
+
+    /// <summary>The drone is flying back to its dock.</summary>
+    public bool IsReturning(string droneId) => _byDrone.TryGetValue(droneId, out var e) && e.Phase == Phase.Return;
 
     /// <summary>Mode the drone should show while it is on an escort job (null when it has none).</summary>
     public DroneMode? ModeOf(string droneId)
@@ -72,7 +77,8 @@ public class EscortMission
             : e.Phase == Phase.Return ? DroneMode.Returning : DroneMode.EscortingPerson;
 
     /// <summary>The person a drone is escorting.</summary>
-    public string? PersonOf(string droneId) => _byDrone.TryGetValue(droneId, out var e) ? e.Person.Id : null;
+    public string? PersonOf(string droneId)
+        => _byDrone.TryGetValue(droneId, out var e) && e.Phase != Phase.Return ? e.Person.Id : null;
 
     public async Task<IReadOnlyList<AlertDto>> TickAsync(double dtSeconds, IReadOnlyList<DronePose> poses, CancellationToken ct = default)
     {
@@ -99,19 +105,52 @@ public class EscortMission
         return alerts;
     }
 
+    // --- battery -------------------------------------------------------------
+
+    /// <summary>
+    /// The drone must go home (low battery). If it is busy with a person, the nearest free drone with enough battery
+    /// takes over that person (flies to them and leads on); the person is not abandoned. When nobody is free the
+    /// drone keeps going and this returns false (try again later). Idle drones simply fly home.
+    /// </summary>
+    public async Task<bool> RecallAsync(string droneId, IReadOnlyList<DronePose> poses, CancellationToken ct = default)
+    {
+        var pose = poses.FirstOrDefault(p => p.Id == droneId);
+        if (pose is null) return false;
+
+        if (_byDrone.TryGetValue(droneId, out var job))
+        {
+            if (job.Phase == Phase.Return) return true; // already on its way home
+
+            var replacement = poses
+                .Where(d => d.Airborne && d.Id != droneId && d.Battery >= _opt.LowBattery && !_byDrone.ContainsKey(d.Id) && _isAvailable(d.Id))
+                .OrderBy(d => Distance((d.X, d.Y), (job.Person.X, job.Person.Y)))
+                .ThenBy(d => d.Id, StringComparer.Ordinal)
+                .FirstOrDefault();
+            if (replacement is null) return false;
+
+            // the new drone starts again with the approach; the person stays where they are
+            _byDrone.Remove(droneId);
+            _byDrone[replacement.Id] = new Escort { Person = job.Person, DroneId = replacement.Id };
+            await _control.SetLedAsync(droneId, _opt.OffLed, ct);
+        }
+
+        _byDrone[droneId] = new Escort { Person = new Person(), DroneId = droneId, Phase = Phase.Return };
+        return true;
+    }
+
     // --- assignment ----------------------------------------------------------
 
     private async Task AssignAsync(IReadOnlyList<DronePose> poses, List<AlertDto> alerts, CancellationToken ct)
     {
         var waiting = _world.Persons
-            .Where(p => p.Discovered && p.Status == PersonStatus.Trapped && _byDrone.Values.All(e => e.Person != p))
+            .Where(p => p.Discovered && p.Status == PersonStatus.Trapped && _byDrone.Values.All(e => e.Person != p || e.Phase == Phase.Return))
             .OrderBy(p => p.Priority == 0 ? int.MaxValue : p.Priority).ThenBy(p => p.Id, StringComparer.Ordinal)
             .ToList();
 
         foreach (var person in waiting)
         {
             var drone = poses
-                .Where(d => d.Airborne && !_byDrone.ContainsKey(d.Id) && _isAvailable(d.Id))
+                .Where(d => d.Airborne && d.Battery >= _opt.LowBattery && !_byDrone.ContainsKey(d.Id) && _isAvailable(d.Id))
                 .OrderBy(d => Math.Sqrt((d.X - person.X) * (d.X - person.X) + (d.Y - person.Y) * (d.Y - person.Y)))
                 .ThenBy(d => d.Id, StringComparer.Ordinal)
                 .FirstOrDefault();
