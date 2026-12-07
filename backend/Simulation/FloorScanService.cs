@@ -47,11 +47,14 @@ public class FloorScanService
     {
         _groundMappable = new World(ground).MappableCount;
         var n = firstDroneNumber - 1;
-        foreach (var (number, map) in floors.OrderBy(f => f.Floor))
+        foreach (var (number, raw) in floors.OrderBy(f => f.Floor))
         {
+            // the traced floor plans have rooms without a door: open one, or the drones could never get in (like the viewer mock)
+            var map = raw with { Cells = OpenClosedRooms(raw.Width, raw.Height, raw.Cells) };
             var world = new World(map);
+            var main = MainArea(map.Width, map.Height, map.Cells);
             var homes = new List<(string Id, double X, double Y)>();
-            foreach (var (cx, cy) in StartCells(world, map))
+            foreach (var (cx, cy) in StartCells(world, map, main))
             {
                 var (x, y) = world.CellCenter(cx, cy);
                 homes.Add(($"cf{++n}", x, y));
@@ -191,13 +194,13 @@ public class FloorScanService
     }
 
     /// <summary>Where the drones of a floor start: its docks if it has any, otherwise next to its exits/stairs, then the middle.</summary>
-    private static IEnumerable<(int Cx, int Cy)> StartCells(World world, MapDto map)
+    private static IEnumerable<(int Cx, int Cy)> StartCells(World world, MapDto map, bool[] main)
     {
         var picks = new List<(int Cx, int Cy)>();
         void Add(int cx, int cy)
         {
             if (picks.Count >= DronesPerFloor) return;
-            var c = NearestWalkable(world, cx, cy, picks);
+            var c = NearestWalkable(world, cx, cy, picks, main);
             if (c is { } cell) picks.Add(cell);
         }
         foreach (var d in map.Docks) Add((int)Math.Floor(d.X / map.CellSize), (int)Math.Floor(d.Y / map.CellSize));
@@ -209,17 +212,104 @@ public class FloorScanService
     }
 
     /// <summary>Nearest walkable cell, at least 2 cells away from the drones already placed.</summary>
-    private static (int Cx, int Cy)? NearestWalkable(World w, int cx, int cy, List<(int Cx, int Cy)> taken)
+    private static (int Cx, int Cy)? NearestWalkable(World w, int cx, int cy, List<(int Cx, int Cy)> taken, bool[] main)
     {
-        for (var r = 0; r < 40; r++)
+        for (var r = 0; r < 80; r++)
             for (var dy = -r; dy <= r; dy++)
                 for (var dx = -r; dx <= r; dx++)
                 {
                     if (Math.Max(Math.Abs(dx), Math.Abs(dy)) != r) continue;
                     int x = cx + dx, y = cy + dy;
-                    if (w.IsWalkable(x, y) && taken.All(t => Math.Max(Math.Abs(t.Cx - x), Math.Abs(t.Cy - y)) >= 2)) return (x, y);
+                    if (w.IsWalkable(x, y) && main[y * w.Width + x] && taken.All(t => Math.Max(Math.Abs(t.Cx - x), Math.Abs(t.Cy - y)) >= 2)) return (x, y);
                 }
         return null;
+    }
+
+    private static bool Walk(int c) => c is (int)CellType.Floor or (int)CellType.Door or (int)CellType.Exit;
+
+    /// <summary>Connected walkable areas (4-neighbours): component id per cell (-1 = not walkable) and the size of each.</summary>
+    private static (int[] Comp, List<int> Sizes) Components(int w, int h, int[] cells)
+    {
+        var comp = new int[w * h];
+        Array.Fill(comp, -1);
+        var sizes = new List<int>();
+        var queue = new Queue<int>();
+        for (var i = 0; i < cells.Length; i++)
+        {
+            if (comp[i] >= 0 || !Walk(cells[i])) continue;
+            var k = sizes.Count;
+            comp[i] = k; queue.Enqueue(i);
+            var n = 0;
+            while (queue.Count > 0)
+            {
+                var j = queue.Dequeue(); n++;
+                int x = j % w, y = j / w;
+                foreach (var (nx, ny) in new[] { (x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1) })
+                {
+                    if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+                    var ni = ny * w + nx;
+                    if (comp[ni] < 0 && Walk(cells[ni])) { comp[ni] = k; queue.Enqueue(ni); }
+                }
+            }
+            sizes.Add(n);
+        }
+        return (comp, sizes);
+    }
+
+    /// <summary>The cells of the biggest connected walkable area (where the drones start).</summary>
+    private static bool[] MainArea(int w, int h, int[] cells)
+    {
+        var (comp, sizes) = Components(w, h, cells);
+        var main = new bool[w * h];
+        if (sizes.Count == 0) return main;
+        var big = sizes.IndexOf(sizes.Max());
+        for (var i = 0; i < main.Length; i++) main[i] = comp[i] == big;
+        return main;
+    }
+
+    /// <summary>
+    /// Every closed area (a room the plan shows without a door) gets a door: the shortest way through its wall (at most
+    /// <paramref name="maxWall"/> cells of wall or window, never through the outside) to the part that is already reachable.
+    /// Tiny pockets (wall gaps of a few cells) are left alone.
+    /// </summary>
+    public static int[] OpenClosedRooms(int w, int h, int[] source, int maxWall = 12, int minRoomCells = 6)
+    {
+        var cells = (int[])source.Clone();
+        var (comp, sizes) = Components(w, h, cells);
+        if (sizes.Count <= 1) return cells;
+        var big = sizes.IndexOf(sizes.Max());
+        var connected = new HashSet<int> { big };
+
+        foreach (var k in Enumerable.Range(0, sizes.Count).Where(k => k != big && sizes[k] >= minRoomCells).OrderByDescending(k => sizes[k]))
+        {
+            if (connected.Contains(k)) continue;
+            // BFS from the room through wall cells until a reachable walkable cell
+            var from = new Dictionary<int, int>();
+            var depth = new Dictionary<int, int>();
+            var queue = new Queue<int>();
+            for (var i = 0; i < cells.Length; i++)
+                if (comp[i] == k) { from[i] = -1; depth[i] = 0; queue.Enqueue(i); }
+            var hit = -1;
+            while (queue.Count > 0 && hit < 0)
+            {
+                var j = queue.Dequeue();
+                int x = j % w, y = j / w;
+                foreach (var (nx, ny) in new[] { (x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1) })
+                {
+                    if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+                    var ni = ny * w + nx;
+                    if (from.ContainsKey(ni)) continue;
+                    var c = cells[ni];
+                    if (Walk(c) && comp[ni] >= 0 && comp[ni] != k && connected.Contains(comp[ni])) { from[ni] = j; hit = ni; break; }
+                    if (c is not ((int)CellType.Wall or (int)CellType.Window) || depth[j] >= maxWall) continue;
+                    from[ni] = j; depth[ni] = depth[j] + 1; queue.Enqueue(ni);
+                }
+            }
+            if (hit < 0) continue;
+            for (var i = from[hit]; i >= 0 && comp[i] != k; i = from[i]) cells[i] = (int)CellType.Door;
+            connected.Add(k);
+        }
+        return cells;
     }
 
     /// <summary>Loads shared/floors/*.json next to the ground floor's map file (skipping the ground floor itself).</summary>
