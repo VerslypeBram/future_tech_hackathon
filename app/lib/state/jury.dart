@@ -93,7 +93,7 @@ Future<void> resetScenario(WidgetRef ref) async {
 
 /// True when [d] is in the air (or about to be): the drones Land all and
 /// Cut link make sense for.
-bool isFlying(Drone d) => !const {'DOCKED', 'LANDED', 'LOST'}.contains(d.mode);
+bool isFlying(Drone d) => !const {'DOCKED', 'LANDED', 'LOST', 'CRASHED'}.contains(d.mode);
 
 /// Land all makes sense while something flies and it is not already landing.
 bool canLandAll(StateData? s) => s != null && s.phase != 'LANDING_ALL' && s.drones.any(isFlying);

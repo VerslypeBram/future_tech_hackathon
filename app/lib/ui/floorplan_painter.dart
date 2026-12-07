@@ -12,8 +12,9 @@ class DronePose {
   final double x, y, yaw; // meters, degrees
   final Color led;
   final bool linkOk;
+  final String mode; // contract mode: CRASHED and LOST get their own look
 
-  const DronePose(this.id, this.x, this.y, this.yaw, this.led, this.linkOk);
+  const DronePose(this.id, this.x, this.y, this.yaw, this.led, this.linkOk, [this.mode = '']);
 }
 
 /// Where the map sits in a canvas of a given size: the painter draws with it
@@ -333,6 +334,28 @@ class FloorplanPainter extends CustomPainter {
   /// §6.10: 16 px primary square, 2 px white outline, heading tick.
   void _drawDrone(Canvas canvas, DronePose d) {
     const half = 0.28;
+    if (d.mode == 'CRASHED') {
+      // Red cross at the last position.
+      final p = Paint()
+        ..color = AppColors.critical
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 0.14
+        ..strokeCap = StrokeCap.round;
+      final halo = Paint()
+        ..color = Colors.white
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 0.26
+        ..strokeCap = StrokeCap.round;
+      const r = half * 1.2;
+      for (final paint in [halo, p]) {
+        canvas.drawLine(Offset(d.x - r, d.y - r), Offset(d.x + r, d.y + r), paint);
+        canvas.drawLine(Offset(d.x - r, d.y + r), Offset(d.x + r, d.y - r), paint);
+      }
+      return;
+    }
+    // A lost drone stays where it was last seen, faded.
+    final lost = d.mode == 'LOST';
+    if (lost) canvas.saveLayer(null, Paint()..color = const Color.fromRGBO(0, 0, 0, 0.4));
     canvas.save();
     canvas.translate(d.x, d.y);
     canvas.rotate(d.yaw * pi / 180);
@@ -341,6 +364,7 @@ class FloorplanPainter extends CustomPainter {
     canvas.drawRect(sq, Paint()..color = d.linkOk ? AppColors.primary : AppColors.inkTertiary);
     canvas.drawRect(Rect.fromLTWH(half, -0.05, 0.3, 0.1), Paint()..color = AppColors.ink);
     canvas.restore();
+    if (lost) canvas.restore();
   }
 
   @override

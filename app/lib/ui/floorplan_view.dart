@@ -69,7 +69,7 @@ class _FloorplanViewState extends ConsumerState<FloorplanView>
     _from = {for (final p in _current()) p.id: p};
     _to = {
       for (final d in s.drones)
-        d.id: DronePose(d.id, d.x, d.y, d.yaw, parseHexColor(d.led), d.linkOk),
+        d.id: DronePose(d.id, d.x, d.y, d.yaw, parseHexColor(d.led), d.linkOk, d.mode),
     };
     _anim.forward(from: 0);
   }
@@ -86,6 +86,7 @@ class _FloorplanViewState extends ConsumerState<FloorplanView>
             _lerpAngle(from.yaw, to.yaw, t),
             to.led,
             to.linkOk,
+            to.mode,
           )
         else
           to,

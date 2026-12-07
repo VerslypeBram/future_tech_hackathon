@@ -29,6 +29,9 @@ StatusStyle droneModeStyle(String mode) => switch (mode) {
       'LANDING' => const StatusStyle('Landen', AppColors.inkSecondary, Icons.flight_land),
       'LANDED' => const StatusStyle('Geland', AppColors.inkSecondary, Icons.flight_land),
       'LOST' => const StatusStyle('Kwijt', AppColors.critical, Icons.signal_wifi_off),
+      'EMERGENCY_LANDING' => const StatusStyle('Noodlanding', AppColors.primary, Icons.crisis_alert),
+      'FAULT' => const StatusStyle('Storing', AppColors.warning, Icons.build_circle_outlined),
+      'CRASHED' => const StatusStyle('Neergestort', AppColors.criticalPressed, Icons.dangerous_outlined),
       _ => StatusStyle(mode, AppColors.inkTertiary, Icons.help_outline),
     };
 
@@ -87,6 +90,37 @@ StatusStyle phaseStyle(String? phase, {double coverage = 0}) => switch (phase) {
       'LANDING_ALL' => const StatusStyle('Alles landen', AppColors.critical, Icons.flight_land, 'Noodgeval'),
       _ => StatusStyle(phase, AppColors.inkTertiary, Icons.help_outline, 'Standby'),
     };
+
+/// Modes that are a failure: the card shows what is broken, the map marks
+/// the drone.
+const faultModes = {'FAULT', 'CRASHED', 'EMERGENCY_LANDING', 'LOST'};
+
+/// Contract `faults` entry → Dutch part name: `motor_m2` → "Motor 2",
+/// `ranger_front` → "Afstandssensor voor".
+String faultLabel(String fault) {
+  final f = fault.toLowerCase();
+  final motor = RegExp(r'^motor(?:_m?(\d+))?$').firstMatch(f);
+  if (motor != null) return motor.group(1) == null ? 'Motor' : 'Motor ${motor.group(1)}';
+  if (f.startsWith('ranger')) {
+    const side = {'front': 'voor', 'back': 'achter', 'left': 'links', 'right': 'rechts', 'up': 'boven', 'down': 'onder'};
+    final s = side[f.contains('_') ? f.substring(f.indexOf('_') + 1) : ''];
+    return s == null ? 'Afstandssensor' : 'Afstandssensor $s';
+  }
+  return switch (f) {
+    'flow' => 'Flowsensor',
+    'temp_sensor' || 'temp' => 'Temperatuursensor',
+    'battery' || 'battery_drain' || 'battery_empty' => 'Batterij',
+    _ => fault,
+  };
+}
+
+/// True when the contract lists the temperature sensor as broken.
+bool tempBroken(Drone d) => d.sensors.tempC == null || d.faults.contains('temp_sensor');
+
+/// Battery is low enough to warn about: the drone flies home by itself
+/// (`RETURNING`) or the level is under [lowBattery].
+const lowBattery = 0.30;
+bool isLowBattery(Drone d) => d.mode == 'RETURNING' || (d.battery < lowBattery && !const {'DOCKED', 'LANDED'}.contains(d.mode));
 
 /// `cf2` → `Drone 2`; other ids stay as they are.
 String droneName(String id) {
