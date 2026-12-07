@@ -8,7 +8,9 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <None Update="Data\**\*.json" CopyToOutputDirectory="PreserveNewest" />
+    <!-- Fallback map, compiled into the dll (used when shared/map.json is missing) -->
+    <None Remove="Data\fallback-map.json" />
+    <EmbeddedResource Include="Data\fallback-map.json" LogicalName="Ignis.Backend.fallback-map.json" />
   </ItemGroup>
 
 </Project>

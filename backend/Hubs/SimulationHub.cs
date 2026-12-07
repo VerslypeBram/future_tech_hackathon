@@ -5,14 +5,10 @@ using Microsoft.AspNetCore.SignalR;
 namespace Ignis.Backend.Hubs;
 
 /// <summary>
-/// One hub at /hub for viewer, tablet app and drone layer.
-/// Server -> client:
-///   "Map"     (Building)            once, on connect
-///   "State"   (SimulationStateDto)  10 Hz, from SimulationWorker
-///   "Command" (CommandDto)          forwarded to everyone (drone layer acts on it)
-/// Client -> server:
-///   Command(CommandDto)
-///   SendTelemetry(DroneTelemetryDto)
+/// Hub at /hub for viewer + tablet app (shared contract).
+/// Server -> client: "Map" (MapDto, once on connect), "State" (StateDto, 10 Hz), "Alert" (AlertDto).
+/// Client -> server: Command(CommandDto).
+/// (SendTelemetry is a dev helper; real drones use the /drones WebSocket.)
 /// </summary>
 public class SimulationHub : Hub
 {
@@ -35,15 +31,16 @@ public class SimulationHub : Hub
 
     public async Task Command(CommandDto command)
     {
-        if (_commands.Handle(command))
+        var alert = _commands.Handle(command);
+        if (alert is not null)
         {
-            await Clients.All.SendAsync("Command", command);
+            await Clients.All.SendAsync("Alert", alert);
         }
     }
 
-    public Task SendTelemetry(DroneTelemetryDto telemetry)
+    public Task SendTelemetry(TelemetryDto telemetry)
     {
-        _state.UpsertDrone(telemetry);
+        _state.ApplyTelemetry(telemetry);
         return Task.CompletedTask;
     }
 }

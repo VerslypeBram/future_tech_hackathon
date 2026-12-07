@@ -36,7 +36,7 @@ public class SimulationWorker : BackgroundService
             try
             {
                 tick++;
-                // TODO: tick fire/smoke spread, detection, routing here
+                // TODO (#8-#11): tick fire/smoke spread, detection, routing here
                 var snapshot = _state.Snapshot(tick);
                 await _hub.Clients.All.SendAsync("State", snapshot, ct);
             }

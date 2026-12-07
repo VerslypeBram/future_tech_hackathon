@@ -8,64 +8,66 @@ namespace Ignis.Backend.Repositories;
 public class SimulationStateRepository : ISimulationStateRepository
 {
     private readonly object _lock = new();
-    private readonly List<Drone> _drones = new();
-    private readonly List<FireCell> _fire = new();
-    private readonly List<Person> _persons = new();
-    private ScenarioPhase _phase = ScenarioPhase.Idle;
-    private bool _mapApproved;
+    private WorldState _world = new();
 
-    public ScenarioPhase Phase { get { lock (_lock) return _phase; } }
-    public bool MapApproved { get { lock (_lock) return _mapApproved; } }
+    public Phase Phase { get { lock (_lock) return _world.Phase; } }
 
-    public void SetPhase(ScenarioPhase phase) { lock (_lock) _phase = phase; }
-    public void SetMapApproved(bool approved) { lock (_lock) _mapApproved = approved; }
+    public void SetPhase(Phase phase) { lock (_lock) _world.Phase = phase; }
 
-    public void UpsertDrone(DroneTelemetryDto t)
+    public void ApplyTelemetry(TelemetryDto t)
     {
         lock (_lock)
         {
-            var drone = _drones.FirstOrDefault(d => d.Id == t.DroneId);
+            var drone = _world.Drones.FirstOrDefault(d => d.Id == t.Id);
             if (drone is null)
             {
-                drone = new Drone { Id = t.DroneId };
-                _drones.Add(drone);
+                drone = new Drone { Id = t.Id };
+                _world.Drones.Add(drone);
             }
             drone.X = t.X;
             drone.Y = t.Y;
             drone.Z = t.Z;
+            drone.Yaw = t.Yaw;
             drone.Battery = t.Battery;
-            drone.State = t.State;
+            drone.Led = t.Led;
+            drone.LinkOk = true;
         }
     }
 
-    public void Mutate(Action<List<Drone>, List<FireCell>, List<Person>> mutate)
+    public void Mutate(Action<WorldState> mutate)
     {
-        lock (_lock) mutate(_drones, _fire, _persons);
+        lock (_lock) mutate(_world);
     }
 
     public void Reset()
     {
         lock (_lock)
         {
-            _phase = ScenarioPhase.Idle;
-            _mapApproved = false;
-            _fire.Clear();
-            _persons.Clear();
+            var drones = _world.Drones;
+            _world = new WorldState();
+            _world.Drones.AddRange(drones); // keep connected drones, reset the scenario
         }
     }
 
-    public SimulationStateDto Snapshot(long tick)
+    public StateDto Snapshot(long tick)
     {
         lock (_lock)
         {
-            return new SimulationStateDto(
+            var w = _world;
+            return new StateDto(
                 tick,
-                DateTimeOffset.UtcNow,
-                _phase,
-                _mapApproved,
-                _drones.Select(d => new DroneDto(d.Id, d.X, d.Y, d.Z, d.Battery, d.State)).ToList(),
-                _fire.Select(f => new FireCellDto(f.X, f.Y, f.Intensity, f.Smoke)).ToList(),
-                _persons.Select(p => new PersonDto(p.Id, p.X, p.Y, p.Detected, p.Evacuated)).ToList());
+                w.Phase,
+                w.Coverage,
+                w.KnownCells.ToArray(),
+                w.Drones.Select(d => new DroneStateDto(
+                    d.Id, d.Mode, d.X, d.Y, d.Z, d.Yaw, d.Battery, d.Led, d.LinkOk,
+                    new SensorsDto(d.TempC, d.CoPpm))).ToList(),
+                w.Hazards.Select(h => new HazardDto(
+                    new[] { h.CellX, h.CellY }, h.Type, h.Intensity, h.Discovered)).ToList(),
+                w.Persons.Select(p => new PersonDto(
+                    p.Id, p.X, p.Y, p.Status, p.Discovered, p.Priority)).ToList(),
+                w.Routes.Select(r => new RouteDto(
+                    r.Id, r.Kind, r.DroneId, r.Points.Select(pt => pt.ToArray()).ToList())).ToList());
         }
     }
 }

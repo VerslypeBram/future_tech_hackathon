@@ -15,12 +15,13 @@
   <p>Status: <b id="status">verbinden...</b> · State ontvangen: <b id="count">0</b> (≈10/s)</p>
 
   <div>
-    <button onclick="send('StartMapping')">StartMapping</button>
-    <button onclick="send('ApproveMap')">ApproveMap</button>
-    <button onclick="send('StartFireAlarm')">StartFireAlarm</button>
-    <button onclick="send('StartEscort')">StartEscort</button>
-    <button onclick="send('LandAll')">LandAll</button>
-    <button onclick="send('Reset')">Reset</button>
+    <button onclick="send({type:'start_mapping'})">start_mapping</button>
+    <button onclick="send({type:'approve_map'})">approve_map</button>
+    <button onclick="send({type:'trigger_alarm'})">trigger_alarm</button>
+    <button onclick="send({type:'ignite', cell:[30,18]})">ignite [30,18]</button>
+    <button onclick="send({type:'land_all'})">land_all</button>
+    <button onclick="send({type:'cut_link', droneId:'cf1'})">cut_link cf1</button>
+    <button onclick="send({type:'reset'})">reset</button>
     <button onclick="telemetry()">Fake telemetry cf1</button>
   </div>
 
@@ -43,7 +44,7 @@
 
     conn.on("Map", map => { $("map").textContent = JSON.stringify(map, null, 2); log("Map ontvangen"); });
     conn.on("State", s => { $("count").textContent = ++count; $("state").textContent = JSON.stringify(s, null, 2); });
-    conn.on("Command", c => log("Command terug: " + JSON.stringify(c)));
+    conn.on("Alert", a => log("Alert: " + JSON.stringify(a)));
 
     conn.onreconnecting(() => $("status").textContent = "herverbinden...");
     conn.onreconnected(() => $("status").textContent = "verbonden");
@@ -53,12 +54,14 @@
       .then(() => { $("status").textContent = "verbonden"; log("Verbonden met /hub"); })
       .catch(e => { $("status").textContent = "fout"; log("Fout: " + e); });
 
-    function send(type) {
-      conn.invoke("Command", { type }).then(() => log("Command verstuurd: " + type)).catch(e => log("Fout: " + e));
+    function send(cmd) {
+      conn.invoke("Command", cmd).then(() => log("Command verstuurd: " + JSON.stringify(cmd))).catch(e => log("Fout: " + e));
     }
 
     function telemetry() {
-      const t = { droneId: "cf1", x: Math.random() * 5, y: Math.random() * 3, z: 1, battery: 0.9, state: "flying" };
+      const t = { type: "telemetry", id: "cf1", x: Math.random() * 19, y: 6, z: 1, vx: 0, vy: 0, vz: 0, yaw: 0,
+                  battery: 0.9, ranger: { front: 1.2, back: 3.0, left: 0.4, right: 2.1, up: 0.6 },
+                  flowZ: 1.0, hlState: "FLYING", led: "#ffffff" };
       conn.invoke("SendTelemetry", t).then(() => log("Telemetry verstuurd")).catch(e => log("Fout: " + e));
     }
   </script>

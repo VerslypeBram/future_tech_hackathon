@@ -20,15 +20,18 @@ Start de backend en open `http://localhost:5000/hub-test.html` (alleen in Develo
 
 ### SignalR-contract (`/hub`)
 
+Records in `DTOs/` volgen het gedeelde contract (issue #1/#6), JSON in camelCase, enums als de exacte contract-strings.
+
 | Richting | Naam | Payload | Wanneer |
 |---|---|---|---|
-| server → client | `Map` | `Building` | 1x bij connect |
-| server → client | `State` | `SimulationStateDto` | 10 Hz (elke 100 ms) |
-| server → client | `Command` | `CommandDto` | doorgestuurd na een geldig commando |
-| client → server | `Command` | `CommandDto` `{ type, droneId?, payload? }` | tablet/viewer |
-| client → server | `SendTelemetry` | `DroneTelemetryDto` | drone-laag |
+| server → client | `Map` | `MapDto` | 1x bij connect |
+| server → client | `State` | `StateDto` | 10 Hz (elke 100 ms) |
+| server → client | `Alert` | `AlertDto` | na een command / event |
+| client → server | `Command` | `CommandDto` `{ type, cell?, droneId? }` | tablet/viewer |
 
-Commando's: `StartMapping`, `ApproveMap`, `StartFireAlarm`, `StartEscort`, `LandAll`, `Reset`.
+Commands: `start_mapping`, `approve_map`, `trigger_alarm`, `ignite` (+`cell`), `land_all`, `cut_link` (+`droneId`), `reset`.
+
+Drone-kanaal `/drones` (nog te bouwen, #7): `DroneCmdDto`, `HeartbeatDto`, `HelloDto`, `TelemetryDto` in `DTOs/DroneChannelDtos.cs`.
 
 ## Mappenstructuur
 
@@ -39,16 +42,20 @@ Commando's: `StartMapping`, `ApproveMap`, `StartFireAlarm`, `StartEscort`, `Land
 | `Services/` | Domeinlogica: routing (A*), brand/rook-verspreiding, detectie, scenario-fases |
 | `Repositories/` | In-memory opslag van de state (gebouw, drones, brand, personen) |
 | `Interfaces/` | Contracten voor services en repositories (voor DI) |
-| `Models/Entities/` | Domeinobjecten: `Building`, `Room`, `Drone`, `FireCell`, `Person` |
-| `Models/Enums/` | `CellType`, `ScenarioPhase` |
-| `DTOs/` | Berichten over de lijn (SignalR/REST) |
+| `Models/Entities/` | Muteerbare wereld-state: `Drone`, `Hazard`, `Person`, `RoutePath` |
+| `Models/Enums/` | `CellType` + contract-enums (`Phase`, `DroneMode`, `HazardType`, ...) |
+| `DTOs/` | Contract-records over de lijn (`MapDto`, `StateDto`, `AlertDto`, `CommandDto`, drone-kanaal) |
 | `Config/` | Options-klassen gebonden aan `appsettings.json` |
 | `Workers/` | Background tick-loop: sim updaten en state broadcasten |
-| `Data/buildings/` | Grid-JSON van het gebouw |
+| `Data/` | `fallback-map.json`: embedded fallback-map in contract-formaat (40×24) |
 
-## Grid-legende (`Data/buildings/building.json`)
+## Map laden
 
-`#` muur · `.` vloer · `D` deur · `E` uitgang · `K` laaddock
+Bij opstart laadt de backend `../shared/map.json` (instelbaar via `Simulation:MapFile`). Ontbreekt dat bestand of is het ongeldig, dan gebruikt hij de embedded `Data/fallback-map.json`. In de log zie je welke: `Map loaded from ...`.
+
+## Cells-legende (`map.cells`, row-major `index = cy*width + cx`)
+
+`0` vloer · `1` muur · `2` deur · `3` raam · `4` uitgang
 
 ## Afspraken
 

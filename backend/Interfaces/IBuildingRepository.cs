@@ -1,8 +1,8 @@
-using Ignis.Backend.Models.Entities;
+using Ignis.Backend.DTOs;
 
 namespace Ignis.Backend.Interfaces;
 
 public interface IBuildingRepository
 {
-    Building Get();
+    MapDto Get();
 }
