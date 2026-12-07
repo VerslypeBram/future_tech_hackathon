@@ -33,7 +33,7 @@ public class MockDroneControl : BackgroundService, IDroneControl, IHeartbeatTarg
     }
 
     /// <summary>Demo battery (like drones/sim): a full battery flies this long, and charges from empty to full on the dock this fast.</summary>
-    private const double FlightSeconds = 480.0, ChargeSeconds = 120.0;
+    private const double FlightSeconds = 1800.0, ChargeSeconds = 120.0;
     private DateTimeOffset _lastStep;
 
     private readonly object _lock = new();

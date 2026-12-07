@@ -15,7 +15,7 @@ from .sim import Swarm, firmware_available
 from .sim.params import DEFAULT_PARAMS
 
 # Demo: a real Crazyflie 2.1 with decks flies ~5 min, too short to map the 60 m demo floor in one go.
-DEMO_BATTERY_MINUTES = 15.0
+DEMO_BATTERY_MINUTES = 30.0
 # Demo: the simulated drones run this many times faster than real time (physics and battery alike).
 DEMO_SPEED = 3
 

@@ -136,6 +136,7 @@ public class ScenarioRunner
         _alertBuilder = new AlertBuilder(_map);
         _priority = new PriorityService();
         _mapping = null; _exploration = null; _explored = null; _exploreCoverage = null; _alarm = null; _escort = null; _battery = null; _beacon = null;
+        _ffRoutes.Clear();
         _returnHome = null; _returnRequested = false; _resumeRequested = false;
         _mappingReported = false;
         while (_ignites.TryDequeue(out _)) { }
@@ -332,6 +333,31 @@ public class ScenarioRunner
             if (points.Count >= 2)
                 routes.Add(new RouteDto($"escort-{p.Id}", RouteKind.Escort, p.Id, points.Select(pt => new[] { pt.X, pt.Y }).ToList()));
         }
+
+        // firefighters: the safest way in (firefighter cost profile) from the best exit to every drone that lights a burning
+        // room's door, so the fire brigade sees where to go; recomputed when the drone moved to another cell or the fire spread
+        if (_beacon is not null && _scenario is not null)
+        {
+            var world = _scenario.World;
+            foreach (var p in poses.OrderBy(p => p.Id, StringComparer.Ordinal))
+            {
+                if (p.Lost || _beacon.ModeOf(p.Id) != DroneMode.GuidingFirefighters) { _ffRoutes.Remove(p.Id); continue; }
+                var cell = world.CellOf(p.X, p.Y);
+                if (!_ffRoutes.TryGetValue(p.Id, out var cached) || cached.Cell != cell || cached.Version != world.HazardVersion)
+                {
+                    var path = ExitFinder.FindBestExit(world, cell, RouteProfile.Firefighter);
+                    var pts = path is null
+                        ? Array.Empty<(double X, double Y)>()
+                        : PathSmoother.Smooth(world, path, CostProfiles.For(world, RouteProfile.Firefighter)).Reverse().ToArray();
+                    cached = (cell, world.HazardVersion, pts);
+                    _ffRoutes[p.Id] = cached;
+                }
+                if (cached.Points.Length >= 2)
+                    routes.Add(new RouteDto($"firefighter-{p.Id}", RouteKind.Firefighter, p.Id, cached.Points.Select(pt => new[] { pt.X, pt.Y }).ToList()));
+            }
+        }
         return routes;
     }
+
+    private readonly Dictionary<string, ((int Cx, int Cy) Cell, long Version, (double X, double Y)[] Points)> _ffRoutes = new();
 }
