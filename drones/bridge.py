@@ -3,7 +3,9 @@
 Protocol (see shared/README.md and shared/schemas):
 - One /drones socket per drone, so the backend's per-socket heartbeat (and cut_link) hits exactly one drone.
 - drone -> backend: `hello` with its own id once per connection, then its `telemetry` at 20 Hz.
-- backend -> drone: `heartbeat` (>= 2 Hz) and `drone_cmd` (takeoff, go_to, land, stop, set_led).
+- backend -> drone: `heartbeat` (>= 2 Hz) and `drone_cmd` (takeoff, go_to, land, stop, set_led, inject_fault).
+- Faults (#39): `inject_fault` switches on a simulated hardware fault; it is reported in `telemetry.faults`,
+  broken sensors read null. Smoke cells (`set_smoke`) make the ranger noisy and the flow deck drop out.
 
 Safety, done here on the drone side so it also works when the link is gone:
 - Failsafe: no heartbeat on its socket for 2 s -> that drone lands by itself, the others keep flying.
@@ -21,6 +23,7 @@ from pathlib import Path
 import websockets
 
 from .sim import Swarm
+from .sim import faults as fl
 from .sim.decks import FlowDeck, Grid, LedDeck, MultiRanger
 from .sim.flight_core import FLYING, IDLE, LANDED, LANDING, STOPPED, TAKEOFF
 
@@ -93,11 +96,23 @@ class DroneBridge:
         self.geofence = geofence
         self.ws = {d.id: None for d in swarm}  # drone id -> its own socket (None while disconnected)
         self.grid = grid
-        self.ranger = MultiRanger()
+        self.rangers = {d.id: MultiRanger(seed=1000 + i) for i, d in enumerate(swarm)}
         self.flow = {d.id: FlowDeck(seed=i) for i, d in enumerate(swarm)}
+        self.smoke = {}  # (cx, cy) -> intensity of the smoke in that cell
         self.leds = {d.id: LedDeck() for d in swarm}
         self.last_heartbeat = {d.id: -math.inf for d in swarm}
         self._link_lost = {d.id: True for d in swarm}
+
+    def set_smoke(self, hazards):
+        """Smoke cells from state.hazards ({"cell": [cx, cy], "type": "smoke", "intensity": 0..1, ...}).
+        Replaces the previous smoke; only dense smoke (intensity >= 0.5) disturbs the decks."""
+        self.smoke = {tuple(h["cell"]): float(h["intensity"]) for h in hazards
+                      if h.get("type") == "smoke" and float(h["intensity"]) >= fl.SMOKE_MIN_INTENSITY}
+
+    def smoke_at(self, x, y):
+        g = self.grid
+        cell = (math.floor((x - g.origin_x) / g.cell_size), math.floor((y - g.origin_y) / g.cell_size))
+        return self.smoke.get(cell, 0.0)
 
     # ------------------------------------------------------------ main loops
 
@@ -230,6 +245,11 @@ class DroneBridge:
             drone.stop()
         elif cmd == "set_led":
             self.leds[drone.id].set(args["rgb"])
+        elif cmd == "inject_fault":
+            fault = args["fault"]
+            if fault not in fl.FAULT_NAMES:
+                raise CommandRejected(f"unknown fault {fault!r}")
+            drone.inject_fault(fault)
         else:
             raise CommandRejected(f"unknown cmd {cmd!r}")
 
@@ -238,7 +258,11 @@ class DroneBridge:
     def telemetry(self, drone):
         b = drone.body
         pose = (float(b.pos[0]), float(b.pos[1]), float(b.pos[2]), math.degrees(drone.yaw))
+        smoke = self.smoke_at(pose[0], pose[1]) if self.smoke else 0.0
+        ranger = self._ranger_reading(drone, pose, smoke)
+        flow_z = None if fl.FLOW in drone.faults else self.flow[drone.id].read(pose, floor_z=b.ground_z, smoke=smoke)
         x, y, z = (round(v, 3) for v in pose[:3])
+        z = round(z + drone.flow_drift, 3)  # without a Flow deck the height estimate drifts
         vx, vy, vz = (round(float(v), 3) for v in b.vel)
         return {
             "type": "telemetry",
@@ -247,8 +271,19 @@ class DroneBridge:
             "vx": vx, "vy": vy, "vz": vz,
             "yaw": round(math.degrees(drone.yaw), 1),
             "battery": round(drone.battery, 3),
-            "ranger": self.ranger.read(pose, self.grid),
-            "flowZ": self.flow[drone.id].read(pose, floor_z=b.ground_z),
+            "ranger": ranger,
+            "flowZ": flow_z,
             "hlState": HL_STATE[drone.hl_state],
             "led": self.leds[drone.id].color,
+            "faults": drone.fault_labels(),
         }
+
+    def _ranger_reading(self, drone, pose, smoke):
+        """Multi-ranger values with the broken directions applied: null, or frozen at the last good value."""
+        reading = self.rangers[drone.id].read(pose, self.grid, smoke=smoke)
+        for direction, mode in drone.ranger_failed.items():
+            if mode == fl.RANGER_STUCK:
+                reading[direction] = drone.ranger_stuck.setdefault(direction, reading[direction])
+            else:
+                reading[direction] = None
+        return reading

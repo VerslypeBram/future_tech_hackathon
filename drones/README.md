@@ -35,6 +35,29 @@ Native Windows Python cannot import the wheel (it is a Linux build).
 
 If the build fails on the day, the sim keeps working without it: `tests/test_bindings.py` is skipped when `cffirmware` is not installed.
 
+## Fault simulation (#39)
+
+The backend (or the jury) switches a fault on with `drone_cmd inject_fault`: `{"type": "drone_cmd", "id": "cf1", "cmd": "inject_fault", "args": {"fault": "motor"}}`. The fault shows up in `telemetry.faults`.
+
+| `fault` | What happens | `telemetry.faults` |
+|---|---|---|
+| `motor` | Motor M2 gives no thrust. Above 0.5 m the drone tries a controlled emergency landing (and tumbles down anyway), lower it just crashes. It can't take off again | `motor_m2` |
+| `battery_empty` | Battery 0%: motors stop, the drone falls | `battery` |
+| `battery_drain` | Battery drains 10x faster. Below 5% the drone lands by itself, as always | `battery` |
+| `ranger` | Multi-ranger `front` reads `null` (in code also other directions or `stuck`: `drone.fail_ranger(["left"], mode="stuck")`) | `ranger_front` |
+| `flow` | `flowZ` is `null`, the reported height drifts (max 0.6 m) and the drone lands by itself, slowly | `flow` |
+| `temp_sensor` | Only reported, nothing flies differently | `temp_sensor` |
+
+**Smoke** is no fault: `bridge.set_smoke(state["hazards"])` marks smoke cells, and inside cells with intensity >= 0.5 the ranger gets noise and the Flow deck gets noise and dropouts (`flowZ: null` now and then). Nothing in the protocol sends hazards to the drone layer yet, so for now this only works when something calls `set_smoke`.
+
+Test without hardware:
+
+```powershell
+python -m unittest drones.tests.test_faults
+python -m drones.tools.mock_backend --inject cf1:flow@6 --inject cf2:motor@8 --inject cf3:ranger@4
+python -m drones --host localhost --count 3   # second terminal
+```
+
 ## Link-loss failsafe as firmware app (`linkloss_land`)
 
 `drones/firmware_apps/linkloss_land/` is an on-board Crazyflie app (C, built against the `/firmware` submodule with `cf21bl_defconfig`). It is the same failsafe as `bridge.py`, but running as real firmware: no heartbeat for 2 s while flying -> `crtpCommanderHighLevelLand`.

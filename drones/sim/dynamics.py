@@ -71,6 +71,7 @@ class RigidBody:
         self.J_inv = np.linalg.inv(self.J)
         self._steps = 0
         self.ground_z = 0.0               # surface under the drone: floor (0) or a dock console
+        self.motor_gain = np.ones(4)      # 1 = healthy, 0 = motor failed (fault injection)
 
         # Mixer: [T, tau_x, tau_y, tau_z] = A @ f
         d = params.arm_length
@@ -94,7 +95,7 @@ class RigidBody:
 
     def step(self, motor_cmd, dt):
         p = self.p
-        cmd = np.clip(np.asarray(motor_cmd, dtype=float), 0.0, p.max_motor_thrust)
+        cmd = np.clip(np.asarray(motor_cmd, dtype=float), 0.0, p.max_motor_thrust) * self.motor_gain
         self.motor_thrust += (cmd - self.motor_thrust) * min(1.0, dt / p.motor_tau)
 
         wrench = self._A @ self.motor_thrust
