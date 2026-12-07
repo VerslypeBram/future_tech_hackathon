@@ -116,4 +116,31 @@ void main() {
     expect(SignalRDataSource.hubUrl('http://host:5000/'), 'http://host:5000/hub');
     expect(SignalRDataSource.hubUrl('http://host:5000/hub'), 'http://host:5000/hub');
   });
+
+  test('map keeps the drawing-only fields for the 3D view', () {
+    final m = MapData.fromJson({
+      'width': 2,
+      'height': 1,
+      'cellSize': 0.5,
+      'cells': [0, 1],
+      'outline': [
+        [0, 0],
+        [1, 0],
+        [1, 0.5],
+      ],
+      'walls': [
+        [0, 0, 1, 0],
+      ],
+      'floor': 0,
+      'somethingElse': true,
+    });
+    final j = jsonDecode(jsonEncode(m.toJson())) as Map<String, dynamic>;
+    expect(j['outline'], hasLength(3));
+    expect(j['walls'], [
+      [0, 0, 1, 0],
+    ]);
+    expect(j['floor'], 0);
+    expect(j.containsKey('somethingElse'), isFalse);
+    expect(j.containsKey('stairs'), isFalse);
+  });
 }
