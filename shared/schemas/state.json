@@ -1,0 +1,255 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/VerslypeBram/future_tech_hackathon/shared/schemas/state.json",
+  "title": "state (hub State, 10 Hz)",
+  "type": "object",
+  "properties": {
+    "tick": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "phase": {
+      "enum": [
+        "PRE_MAPPING",
+        "MAPPING",
+        "MAPPING_COMPLETE",
+        "READY_FOR_EMERGENCY",
+        "ALARM",
+        "LANDING_ALL"
+      ]
+    },
+    "coverage": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "knownCells": {
+      "type": "array",
+      "items": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "uniqueItems": true,
+      "description": "Indices into map.cells that drones have scanned"
+    },
+    "drones": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "mode": {
+            "enum": [
+              "DOCKED",
+              "LAUNCHING",
+              "MAPPING",
+              "SCANNING",
+              "ESCORTING_PERSON",
+              "GUIDING_FIREFIGHTERS",
+              "WINDOW_INSPECTION",
+              "RETURNING",
+              "LANDING",
+              "LANDED",
+              "LOST"
+            ]
+          },
+          "x": {
+            "type": "number"
+          },
+          "y": {
+            "type": "number"
+          },
+          "z": {
+            "type": "number"
+          },
+          "yaw": {
+            "type": "number",
+            "description": "deg"
+          },
+          "battery": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "led": {
+            "type": "string",
+            "pattern": "^#[0-9a-fA-F]{6}$"
+          },
+          "linkOk": {
+            "type": "boolean"
+          },
+          "sensors": {
+            "type": "object",
+            "description": "Simulated, see README",
+            "properties": {
+              "tempC": {
+                "type": "number"
+              },
+              "coPpm": {
+                "type": "number",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "tempC",
+              "coPpm"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "id",
+          "mode",
+          "x",
+          "y",
+          "z",
+          "yaw",
+          "battery",
+          "led",
+          "linkOk",
+          "sensors"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "hazards": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "cell": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "minItems": 2,
+            "maxItems": 2,
+            "description": "Grid cell [cx, cy]"
+          },
+          "type": {
+            "enum": [
+              "fire",
+              "smoke",
+              "heat",
+              "gas"
+            ]
+          },
+          "intensity": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "discovered": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "cell",
+          "type",
+          "intensity",
+          "discovered"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "persons": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "x": {
+            "type": "number"
+          },
+          "y": {
+            "type": "number"
+          },
+          "status": {
+            "enum": [
+              "TRAPPED",
+              "ESCORTED",
+              "SAFE"
+            ]
+          },
+          "discovered": {
+            "type": "boolean"
+          },
+          "priority": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "1 = highest"
+          }
+        },
+        "required": [
+          "id",
+          "x",
+          "y",
+          "status",
+          "discovered",
+          "priority"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "routes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "kind": {
+            "enum": [
+              "escort",
+              "firefighter"
+            ]
+          },
+          "droneId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "points": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "number"
+              },
+              "minItems": 2,
+              "maxItems": 2,
+              "description": "World point [x, y] in m"
+            },
+            "minItems": 2
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "droneId",
+          "points"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "tick",
+    "phase",
+    "coverage",
+    "knownCells",
+    "drones",
+    "hazards",
+    "persons",
+    "routes"
+  ],
+  "additionalProperties": false
+}

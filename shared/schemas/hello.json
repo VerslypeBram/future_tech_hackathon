@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/VerslypeBram/future_tech_hackathon/shared/schemas/hello.json",
+  "title": "hello (WS /drones, drone -> backend, once)",
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "hello"
+    },
+    "ids": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "minItems": 1,
+      "uniqueItems": true
+    }
+  },
+  "required": [
+    "type",
+    "ids"
+  ],
+  "additionalProperties": false
+}

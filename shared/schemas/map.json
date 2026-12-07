@@ -1,0 +1,124 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/VerslypeBram/future_tech_hackathon/shared/schemas/map.json",
+  "title": "map (hub Map, once on connect; also shared/map.json)",
+  "type": "object",
+  "description": "Ground truth building for the simulation only. App and viewer show only state.knownCells.",
+  "properties": {
+    "width": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "height": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "cellSize": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "description": "m per cell"
+    },
+    "cells": {
+      "type": "array",
+      "items": {
+        "type": "integer",
+        "enum": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5
+        ]
+      },
+      "description": "Row-major, index = cy*width + cx. 0 floor, 1 wall, 2 door, 3 window, 4 exit, 5 outside (not walkable, not rendered). Length must be width*height."
+    },
+    "rooms": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "name": {
+            "type": "string"
+          },
+          "cells": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "minItems": 2,
+              "maxItems": 2,
+              "description": "Grid cell [cx, cy]"
+            }
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "cells"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "exits": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "array",
+        "items": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "minItems": 2,
+        "maxItems": 2,
+        "description": "Grid cell [cx, cy]"
+      },
+      "description": "One centre cell per exit"
+    },
+    "docks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "x": {
+            "type": "number"
+          },
+          "y": {
+            "type": "number"
+          },
+          "z": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "id",
+          "x",
+          "y",
+          "z"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "width",
+    "height",
+    "cellSize",
+    "cells",
+    "rooms",
+    "exits",
+    "docks"
+  ],
+  "additionalProperties": false
+}
