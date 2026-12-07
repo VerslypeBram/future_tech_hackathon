@@ -22,7 +22,7 @@ class OverviewPanel extends StatelessWidget {
     final s = state;
     final drones = s?.drones ?? const <Drone>[];
     final n = drones.length;
-    final airborne = drones.where((d) => d.mode != 'DOCKED' && d.mode != 'LANDED').length;
+    final airborne = drones.where((d) => !d.mode.isGrounded).length;
     final linked = drones.where((d) => d.linkOk).length;
     final avgBattery = n == 0 ? 0.0 : drones.map((d) => d.battery).reduce((a, b) => a + b) / n;
     final minBattery = n == 0 ? 0.0 : drones.map((d) => d.battery).reduce(min);
@@ -31,10 +31,9 @@ class OverviewPanel extends StatelessWidget {
     final cos = [for (final d in drones) if (d.sensors.coPpm != null) d.sensors.coPpm!];
     final maxCo = cos.isEmpty ? 0.0 : cos.reduce(max);
     final cov = s?.coverage ?? 0;
-    final fires = s?.hazards.where((h) => h.discovered && h.type == 'fire').length ?? 0;
-    int persons(String status) =>
-        s?.persons.where((p) => p.discovered && (status == 'TRAPPED' ? needsRescue(p.status) : p.status == status)).length ?? 0;
-    final trapped = persons('TRAPPED');
+    final fires = s?.hazards.where((h) => h.discovered && h.type == HazardType.fire).length ?? 0;
+    final persons = PersonCounts.of(s);
+    final trapped = persons.needRescue;
     String pct(double v) => '${(v * 100).round()} %';
 
     return ListView(
@@ -61,9 +60,9 @@ class OverviewPanel extends StatelessWidget {
           KpiCard(
             icon: Icons.layers_outlined,
             value: pct(cov),
-            label: 'Gekarteerd',
+            label: 'Gemapt',
             sub: '${s?.knownCells.length ?? 0} cellen',
-            progress: s?.phase == 'MAPPING' ? cov : null,
+            progress: s?.phase == Phase.mapping ? cov : null,
           ),
           KpiCard(icon: Icons.meeting_room_outlined, value: '${map?.rooms.length ?? 0}', label: 'Ruimtes'),
           KpiCard(icon: Icons.exit_to_app, value: '${map?.exits.length ?? 0}', label: 'Uitgangen', color: AppColors.success),
@@ -82,8 +81,8 @@ class OverviewPanel extends StatelessWidget {
             label: 'Personen vast',
             color: trapped > 0 ? AppColors.critical : null,
           ),
-          KpiCard(icon: Icons.directions_walk, value: '${persons('ESCORTED')}', label: 'Begeleid'),
-          KpiCard(icon: Icons.verified_outlined, value: '${persons('SAFE')}', label: 'Veilig'),
+          KpiCard(icon: Icons.directions_walk, value: '${persons.escorted}', label: 'Begeleid'),
+          KpiCard(icon: Icons.verified_outlined, value: '${persons.safe}', label: 'Veilig'),
           KpiCard(
             icon: Icons.thermostat,
             value: '${maxTemp.round()} °C',

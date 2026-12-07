@@ -13,7 +13,7 @@ class LogEntry {
 
   const LogEntry(this.id, this.alert, this.at, {this.acknowledged = false});
 
-  bool get critical => alert.level == 'critical';
+  bool get critical => alert.critical;
   bool get open => critical && !acknowledged;
 }
 
@@ -47,6 +47,26 @@ class AlertLogNotifier extends Notifier<List<LogEntry>> {
 }
 
 final alertLogProvider = NotifierProvider<AlertLogNotifier, List<LogEntry>>(AlertLogNotifier.new);
+
+/// Id of the newest log entry the operator has had on screen (0 = none).
+class LogSeen extends Notifier<int> {
+  @override
+  int build() => 0;
+
+  /// Everything in the log so far has been seen.
+  void markAllSeen() {
+    final log = ref.read(alertLogProvider);
+    if (log.isNotEmpty && log.first.id != state) state = log.first.id;
+  }
+}
+
+final logSeenProvider = NotifierProvider<LogSeen, int>(LogSeen.new);
+
+/// Log entries newer than the last ones on screen: the badge on the Log tab.
+final unreadLogCountProvider = Provider<int>((ref) {
+  final seen = ref.watch(logSeenProvider);
+  return ref.watch(alertLogProvider).where((e) => e.id > seen).length;
+});
 
 /// Critical alerts not yet acknowledged, newest first, at most [max] (§7.2).
 List<LogEntry> openCriticals(List<LogEntry> log, {int max = 3}) => log.where((e) => e.open).take(max).toList();

@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:pointer_interceptor/pointer_interceptor.dart';
 
 import '../../models/models.dart';
+import '../../state/commands.dart';
 import '../../state/connection.dart';
 import '../../state/jury.dart';
 import '../labels.dart';
@@ -25,27 +26,29 @@ class LandAllButton extends ConsumerWidget {
       icon: Icons.flight_land,
       compact: compact,
       showHint: showHint,
-      busy: state?.phase == 'LANDING_ALL' && state!.drones.any(isFlying),
-      onConfirmed: canLandAll(state) && ref.watch(commandsEnabledProvider) ? () => sendCommand(ref, const Command('land_all')) : null,
+      busy: state?.phase == Phase.landingAll && state!.drones.any((d) => d.mode.isFlying),
+      onConfirmed: canLandAll(state) && ref.watch(commandsEnabledProvider) ? () => ref.read(commandsProvider).send(const Command.landAll()) : null,
     );
   }
 }
 
-/// Faults the jury can inject (`inject_fault`): (contract value, label, icon).
+/// Faults the jury can inject (`inject_fault`): (fault, label, icon).
 const injectableFaults = [
-  ('motor', 'Motor uitvallen', Icons.settings_outlined),
-  ('ranger', 'Afstandssensor stuk', Icons.sensors_off),
-  ('flow', 'Flowsensor stuk', Icons.air),
-  ('temp_sensor', 'Temperatuursensor stuk', Icons.thermostat),
-  ('battery_empty', 'Batterij leeg', Icons.battery_0_bar),
+  (InjectFault.motor, 'Motor uitvallen', Icons.settings_outlined),
+  (InjectFault.ranger, 'Afstandssensor stuk', Icons.sensors_off),
+  (InjectFault.flow, 'Flowsensor stuk', Icons.air),
+  (InjectFault.tempSensor, 'Temperatuursensor stuk', Icons.thermostat),
+  (InjectFault.batteryEmpty, 'Batterij leeg', Icons.battery_0_bar),
 ];
 
 /// `⋯` menu in the drone card header: *Verbinding verbreken* (asks for
 /// confirmation) → `cut_link`, and *Fout injecteren* → `inject_fault` for
 /// this drone.
 class CutLinkMenu extends ConsumerWidget {
+  /// Menu value of *Verbinding verbreken*; the fault items use their
+  /// [InjectFault]. (A null value would never reach `onSelected`.)
   static const _cut = 'cut_link';
-  static const _faultPrefix = 'fault:';
+
 
   final Drone drone;
 
@@ -55,12 +58,12 @@ class CutLinkMenu extends ConsumerWidget {
   const CutLinkMenu(this.drone, {super.key, this.enabled = true});
 
   /// Only a connected, flying drone has a link worth cutting.
-  static bool canCut(Drone d) => d.linkOk && isFlying(d);
+  static bool canCut(Drone d) => d.linkOk && d.mode.isFlying;
 
   /// A crashed drone is out of the mission until reset: nothing to break.
-  static bool canInject(Drone d) => d.mode != 'CRASHED' && d.mode != 'LOST';
+  static bool canInject(Drone d) => !d.mode.isOut;
 
-  PopupMenuItem<String> _item(String value, IconData icon, String text, {required bool on, Color? color}) {
+  PopupMenuItem<Object> _item(Object value, IconData icon, String text, {required bool on, Color? color}) {
     return PopupMenuItem(
       value: value,
       enabled: on,
@@ -86,13 +89,12 @@ class CutLinkMenu extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    return PopupMenuButton<String>(
+    return PopupMenuButton<Object>(
       tooltip: 'Meer acties voor ${droneName(drone.id)}',
       icon: const Icon(Icons.more_horiz),
       onSelected: (value) async {
-        if (value.startsWith(_faultPrefix)) {
-          final fault = value.substring(_faultPrefix.length);
-          await sendCommand(ref, Command('inject_fault', droneId: drone.id, fault: fault));
+        if (value case final InjectFault fault) {
+          await ref.read(commandsProvider).send(Command.injectFault(drone.id, fault));
           return;
         }
         final ok = await confirmDialog(
@@ -101,18 +103,18 @@ class CutLinkMenu extends ConsumerWidget {
           body: 'De drone ontvangt geen signaal meer en landt zelf.',
           action: 'Verbreken',
         );
-        if (ok) await sendCommand(ref, Command(_cut, droneId: drone.id));
+        if (ok) await ref.read(commandsProvider).send(Command.cutLink(drone.id));
       },
       itemBuilder: (_) => [
         _item(_cut, Icons.wifi_off, 'Verbinding verbreken', on: canCut(drone) && enabled, color: AppColors.critical),
         const PopupMenuDivider(height: 1),
-        PopupMenuItem<String>(
+        PopupMenuItem<Object>(
           enabled: false,
           height: 32,
           child: Text('FOUT INJECTEREN', style: AppText.overline),
         ),
         for (final (fault, label, icon) in injectableFaults)
-          _item('$_faultPrefix$fault', icon, label, on: canInject(drone) && enabled),
+          _item(fault, icon, label, on: canInject(drone) && enabled),
       ],
     );
   }

@@ -33,7 +33,7 @@ class PersonTimingNotifier extends Notifier<Map<String, PersonTiming>> {
       if (old == null) {
         out[p.id] = PersonTiming(t);
         changed = true;
-      } else if (old.freedAt == null && !needsRescue(p.status)) {
+      } else if (old.freedAt == null && !p.status.needsRescue) {
         out[p.id] = PersonTiming(old.firstSeen, t);
         changed = true;
       } else {
@@ -61,16 +61,36 @@ class PersonEntry {
 /// Room name for a world position ("het gebouw" when outside every room).
 String roomNameAt(MapData? map, double x, double y) {
   if (map == null) return 'onbekend';
-  final cx = (x / map.cellSize).floor(), cy = (y / map.cellSize).floor();
-  for (final r in map.rooms) {
-    if (r.cells.any((c) => c[0] == cx && c[1] == cy)) return r.name;
-  }
-  return 'het gebouw';
+  return map.roomAt((x / map.cellSize).floor(), (y / map.cellSize).floor())?.name ?? 'het gebouw';
 }
 
-/// Still in the building and not on the way out: `TRAPPED`, or
-/// `UNRESPONSIVE` (found, but does not follow an escort).
-bool needsRescue(String status) => status == 'TRAPPED' || status == 'UNRESPONSIVE';
+/// Discovered persons per group, for the KPI chips and cards.
+class PersonCounts {
+  /// Trapped or unresponsive: still needs rescue.
+  final int needRescue;
+  final int escorted;
+  final int safe;
+
+  const PersonCounts({this.needRescue = 0, this.escorted = 0, this.safe = 0});
+
+  factory PersonCounts.of(StateData? s) {
+    var rescue = 0, escorted = 0, safe = 0;
+    for (final p in s?.persons ?? const <Person>[]) {
+      if (!p.discovered) continue;
+      if (p.status.needsRescue) rescue++;
+      if (p.status == PersonStatus.escorted) escorted++;
+      if (p.status == PersonStatus.safe) safe++;
+    }
+    return PersonCounts(needRescue: rescue, escorted: escorted, safe: safe);
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is PersonCounts && other.needRescue == needRescue && other.escorted == escorted && other.safe == safe;
+
+  @override
+  int get hashCode => Object.hash(needRescue, escorted, safe);
+}
 
 /// Discovered persons, most urgent first: trapped by backend priority
 /// (1 = most urgent, 0 = not ranked, last), then escorted, then safe; ties
@@ -80,10 +100,10 @@ List<PersonEntry> rankPersons(StateData? state, MapData? map, Map<String, Person
     for (final p in state?.persons ?? const <Person>[])
       if (p.discovered) PersonEntry(p, roomNameAt(map, p.x, p.y), timing[p.id]),
   ];
-  int group(String status) => switch (status) {
-        'TRAPPED' || 'UNRESPONSIVE' => 0,
-        'ESCORTED' => 1,
-        _ => 2,
+  int group(PersonStatus status) => switch (status) {
+        PersonStatus.trapped || PersonStatus.unresponsive => 0,
+        PersonStatus.escorted => 1,
+        PersonStatus.safe || PersonStatus.unknown => 2,
       };
   int rank(int priority) => priority <= 0 ? 1 << 20 : priority;
   list.sort((a, b) {
@@ -100,6 +120,8 @@ List<PersonEntry> rankPersons(StateData? state, MapData? map, Map<String, Person
   });
   return list;
 }
+
+final personCountsProvider = Provider<PersonCounts>((ref) => PersonCounts.of(ref.watch(stateProvider).value));
 
 final personListProvider = Provider<List<PersonEntry>>((ref) {
   return rankPersons(

@@ -35,10 +35,10 @@ class FakeSound implements AlertSound {
   void dispose() {}
 }
 
-Person person(String id, String status, int priority, {bool discovered = true, double x = 5, double y = 5}) =>
+Person person(String id, PersonStatus status, int priority, {bool discovered = true, double x = 5, double y = 5}) =>
     Person(id: id, x: x, y: y, status: status, discovered: discovered, priority: priority);
 
-StateData stateWith(List<Person> persons, {List<RoutePath> routes = const [], String phase = 'ALARM'}) =>
+StateData stateWith(List<Person> persons, {List<RoutePath> routes = const [], Phase phase = Phase.alarm}) =>
     StateData(tick: 1, phase: phase, persons: persons, routes: routes);
 
 Future<ProviderContainer> container({FakeSource? source, FakeSound? sound}) async {
@@ -59,12 +59,12 @@ void main() {
 
     test('trapped by priority (0 = unranked, last), then escorted, then safe; undiscovered hidden', () {
       final s = stateWith([
-        person('safe', 'SAFE', 0),
-        person('p3', 'TRAPPED', 0),
-        person('esc', 'ESCORTED', 0),
-        person('p2', 'TRAPPED', 2),
-        person('p1', 'TRAPPED', 1),
-        person('hidden', 'TRAPPED', 1, discovered: false),
+        person('safe', PersonStatus.safe, 0),
+        person('p3', PersonStatus.trapped, 0),
+        person('esc', PersonStatus.escorted, 0),
+        person('p2', PersonStatus.trapped, 2),
+        person('p1', PersonStatus.trapped, 1),
+        person('hidden', PersonStatus.trapped, 1, discovered: false),
       ]);
       final ids = rankPersons(s, map, const {}).map((e) => e.person.id).toList();
       expect(ids, ['p1', 'p2', 'p3', 'esc', 'safe']);
@@ -72,7 +72,7 @@ void main() {
 
     test('same priority: longest known first', () {
       final t0 = DateTime(2026, 1, 1, 12);
-      final s = stateWith([person('b', 'TRAPPED', 0), person('a', 'TRAPPED', 0)]);
+      final s = stateWith([person('b', PersonStatus.trapped, 0), person('a', PersonStatus.trapped, 0)]);
       final ids = rankPersons(s, map, {
         'a': PersonTiming(t0.add(const Duration(seconds: 30))),
         'b': PersonTiming(t0),
@@ -92,17 +92,17 @@ void main() {
     final c = await container();
     final n = c.read(personTimingProvider.notifier);
     final t0 = DateTime(2026, 1, 1, 12);
-    n.update([person('p1', 'TRAPPED', 1, discovered: false)], now: t0);
+    n.update([person('p1', PersonStatus.trapped, 1, discovered: false)], now: t0);
     expect(c.read(personTimingProvider), isEmpty);
 
-    n.update([person('p1', 'TRAPPED', 1)], now: t0.add(const Duration(seconds: 5)));
-    n.update([person('p1', 'TRAPPED', 1)], now: t0.add(const Duration(seconds: 50)));
+    n.update([person('p1', PersonStatus.trapped, 1)], now: t0.add(const Duration(seconds: 5)));
+    n.update([person('p1', PersonStatus.trapped, 1)], now: t0.add(const Duration(seconds: 50)));
     var t = c.read(personTimingProvider)['p1']!;
     expect(t.firstSeen, t0.add(const Duration(seconds: 5)), reason: 'later states do not restart the clock');
     expect(t.trappedFor(t0.add(const Duration(seconds: 65))), const Duration(minutes: 1));
 
-    n.update([person('p1', 'ESCORTED', 0)], now: t0.add(const Duration(seconds: 125)));
-    n.update([person('p1', 'SAFE', 0)], now: t0.add(const Duration(seconds: 300)));
+    n.update([person('p1', PersonStatus.escorted, 0)], now: t0.add(const Duration(seconds: 125)));
+    n.update([person('p1', PersonStatus.safe, 0)], now: t0.add(const Duration(seconds: 300)));
     t = c.read(personTimingProvider)['p1']!;
     expect(t.trappedFor(t0.add(const Duration(hours: 1))), const Duration(minutes: 2), reason: 'frozen when freed');
   });
@@ -120,14 +120,14 @@ void main() {
       c.read(alertEffectsProvider);
       final log = c.read(alertLogProvider.notifier);
 
-      log.push(const Alert(level: 'critical', text: 'Persoon gevonden in Lokaal 3', targetId: 'p1'));
-      log.push(const Alert(level: 'critical', text: 'Nog een'));
+      log.push(const Alert(level: AlertLevel.critical, text: 'Persoon gevonden in Lokaal 3', targetId: 'p1'));
+      log.push(const Alert(level: AlertLevel.critical, text: 'Nog een'));
       expect(sound.plays, 1, reason: 'a burst of criticals plays one sound');
       expect(c.read(criticalFlashProvider), 2);
       expect(c.read(toastsProvider), isEmpty, reason: 'criticals live in the banner, not in toasts');
 
-      log.push(const Alert(level: 'info', text: 'Mapping gestart'));
-      log.push(const Alert(level: 'warning', text: 'Niet mogelijk in fase ALARM'));
+      log.push(const Alert(level: AlertLevel.info, text: 'Mapping gestart'));
+      log.push(const Alert(level: AlertLevel.warning, text: 'Niet mogelijk in fase ALARM'));
       expect(c.read(toastsProvider).map((t) => t.alert.text), ['Mapping gestart', 'Niet mogelijk in fase ALARM']);
       expect(sound.plays, 1);
     });
@@ -137,7 +137,7 @@ void main() {
       final c = await container(sound: sound);
       await c.read(soundEnabledProvider.notifier).set(false);
       c.read(alertEffectsProvider);
-      c.read(alertLogProvider.notifier).push(const Alert(level: 'critical', text: 'Brandalarm!'));
+      c.read(alertLogProvider.notifier).push(const Alert(level: AlertLevel.critical, text: 'Brandalarm!'));
       expect(sound.plays, 0);
       expect(c.read(criticalFlashProvider), 1);
     });
@@ -146,7 +146,7 @@ void main() {
       final c = await container(sound: FakeSound());
       c.read(alertEffectsProvider);
       for (var i = 1; i <= 5; i++) {
-        c.read(alertLogProvider.notifier).push(Alert(level: 'info', text: 'm$i'));
+        c.read(alertLogProvider.notifier).push(Alert(level: AlertLevel.info, text: 'm$i'));
       }
       expect(c.read(toastsProvider).map((t) => t.alert.text), ['m3', 'm4', 'm5']);
     });
@@ -154,7 +154,7 @@ void main() {
     test('"Route gewijzigd" highlights the route of that drone', () async {
       final c = await container(sound: FakeSound());
       c.read(alertEffectsProvider);
-      c.read(alertLogProvider.notifier).push(const Alert(level: 'warning', text: 'Route gewijzigd', targetId: 'cf2'));
+      c.read(alertLogProvider.notifier).push(const Alert(level: AlertLevel.warning, text: 'Route gewijzigd', targetId: 'cf2'));
       expect(c.read(routeFlashProvider), 'cf2');
       expect(c.read(toastsProvider).single.alert.text, 'Route gewijzigd');
     });
@@ -187,9 +187,9 @@ void main() {
       final c = await pumpList(
         t,
         stateWith([
-          person('p2', 'TRAPPED', 2),
-          person('p1', 'TRAPPED', 1, x: (room3[0] + 0.5) * 0.5, y: (room3[1] + 0.5) * 0.5),
-          person('p3', 'SAFE', 0),
+          person('p2', PersonStatus.trapped, 2),
+          person('p1', PersonStatus.trapped, 1, x: (room3[0] + 0.5) * 0.5, y: (room3[1] + 0.5) * 0.5),
+          person('p3', PersonStatus.safe, 0),
         ]),
       );
       expect(find.byType(PersonRow), findsNWidgets(3));
@@ -209,14 +209,14 @@ void main() {
     });
 
     testWidgets('person list is empty until someone is discovered', (t) async {
-      await pumpList(t, stateWith([person('p1', 'TRAPPED', 1, discovered: false)]));
+      await pumpList(t, stateWith([person('p1', PersonStatus.trapped, 1, discovered: false)]));
       expect(find.text('Nog geen personen gevonden'), findsOneWidget);
       await t.pumpWidget(const SizedBox());
     });
 
     testWidgets('toasts show info/warning, tap dismisses', (t) async {
       final c = await pumpList(t, stateWith(const []), child: const ToastHost());
-      c.read(toastsProvider.notifier).show(const Alert(level: 'warning', text: 'Niet mogelijk in fase PRE_MAPPING'));
+      c.read(toastsProvider.notifier).show(const Alert(level: AlertLevel.warning, text: 'Niet mogelijk in fase PRE_MAPPING'));
       await t.pump();
       expect(find.text('Niet mogelijk in fase PRE_MAPPING'), findsOneWidget);
       await t.tap(find.text('Niet mogelijk in fase PRE_MAPPING'));
@@ -249,12 +249,12 @@ void main() {
     final world = MockWorld();
     final s = StateData(
       tick: 1,
-      phase: 'ALARM',
+      phase: Phase.alarm,
       knownCells: {for (var i = 0; i < world.map.cells.length; i++) i},
-      persons: [person('p1', 'TRAPPED', 1, x: 18, y: 2)],
+      persons: [person('p1', PersonStatus.trapped, 1, x: 18, y: 2)],
       routes: const [
-        RoutePath(id: 'a', kind: 'escort', droneId: 'cf1', points: [[18, 2], [18, 5], [10, 5]]),
-        RoutePath(id: 'b', kind: 'firefighter', droneId: 'cf2', points: [[39, 6], [20, 6]]),
+        RoutePath(id: 'a', kind: RouteKind.escort, droneId: 'cf1', points: [[18, 2], [18, 5], [10, 5]]),
+        RoutePath(id: 'b', kind: RouteKind.firefighter, droneId: 'cf2', points: [[39, 6], [20, 6]]),
       ],
     );
     for (final phase in [null, 0.4]) {
@@ -270,6 +270,6 @@ void main() {
       ).paint(Canvas(rec), const Size(800, 500));
       rec.endRecording();
     }
-    expect(FloorplanPainter.routeColors['escort'], isNot(FloorplanPainter.routeColors['firefighter']));
+    expect(FloorplanPainter.routeColors[RouteKind.escort], isNot(FloorplanPainter.routeColors[RouteKind.firefighter]));
   });
 }

@@ -33,7 +33,7 @@ class SignalRDataSource extends DroneDataSource {
     // refreshes the floorplan by itself; `State` follows at 10 Hz.
     _hub.onreconnected(({connectionId}) {
       emitStatus(ConnectionStatus.connected);
-      emitAlert(const Alert(level: 'info', text: 'Verbinding hersteld'));
+      emitAlert(const Alert(level: AlertLevel.info, text: 'Verbinding hersteld'));
     });
     _hub.onclose(({error}) {
       emitStatus(ConnectionStatus.disconnected);

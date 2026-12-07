@@ -4,13 +4,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/models.dart';
+import '../state/commands.dart';
 import '../state/connection.dart';
 import '../state/jury.dart';
 import '../state/providers.dart';
 import '../state/selection.dart';
 import 'floorplan_painter.dart';
-
-const _standby = {'PRE_MAPPING', 'MAPPING', 'MAPPING_COMPLETE', 'READY_FOR_EMERGENCY'};
 
 /// Floorplan with smooth drone movement: every `State` (10 Hz) starts a
 /// 100 ms animation from the currently drawn pose to the new one.
@@ -55,7 +54,7 @@ class _FloorplanViewState extends ConsumerState<FloorplanView>
     if (s == null) return;
     final selected = ref.read(selectedTargetProvider) != null;
     final needed = !MediaQuery.disableAnimationsOf(context) &&
-        (selected || s.routes.any((r) => r.kind == 'escort' && r.points.length > 1));
+        (selected || s.routes.any((r) => r.kind == RouteKind.escort && r.points.length > 1));
     if (needed && !_loop.isAnimating) {
       _loop.repeat();
     } else if (!needed && _loop.isAnimating) {
@@ -125,7 +124,7 @@ class _FloorplanViewState extends ConsumerState<FloorplanView>
             behavior: HitTestBehavior.opaque,
             onTapUp: (d) {
               final cell = FloorplanLayout.of(value, c.biggest)?.cellAt(d.localPosition);
-              if (cell != null) tapMapCell(ref, cell);
+              if (cell != null) ref.read(commandsProvider).tapCell(cell);
             },
             child: AnimatedBuilder(
               animation: Listenable.merge([_anim, _loop, _ripple]),
@@ -135,7 +134,7 @@ class _FloorplanViewState extends ConsumerState<FloorplanView>
                   map: value,
                   state: state,
                   drones: _current(),
-                  emergency: state != null && !_standby.contains(state.phase),
+                  emergency: state != null && state.phase.isEmergency,
                   selectedId: selected,
                   flashDroneId: flash,
                   phase: reduceMotion ? null : _loop.value,

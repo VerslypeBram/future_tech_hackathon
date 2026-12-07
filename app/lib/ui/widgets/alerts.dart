@@ -3,16 +3,17 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../models/models.dart';
 import '../../state/alert_log.dart';
 import '../../state/persons.dart';
 import '../../state/selection.dart';
 import '../theme/theme.dart';
 
 /// (color, icon, level label) per alert level.
-(Color, IconData, String) alertLevelStyle(String level) => switch (level) {
-      'critical' => (AppColors.critical, Icons.warning_amber_rounded, 'KRITIEK'),
-      'warning' => (AppColors.warning, Icons.change_history, 'WAARSCHUWING'),
-      _ => (AppColors.info, Icons.info_outline, 'INFO'),
+(Color, IconData, String) alertLevelStyle(AlertLevel level) => switch (level) {
+      AlertLevel.critical => (AppColors.critical, Icons.warning_amber_rounded, 'KRITIEK'),
+      AlertLevel.warning => (AppColors.warning, Icons.change_history, 'WAARSCHUWING'),
+      AlertLevel.info => (AppColors.info, Icons.info_outline, 'INFO'),
     };
 
 /// "nu", "12 s geleden", "3 min geleden", or hh:mm for older ones (§10).

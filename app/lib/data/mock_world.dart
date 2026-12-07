@@ -42,7 +42,7 @@ class MockWorld {
   late Random _rng;
   int _tick = 0;
   double _phaseTime = 0;
-  String _phase = 'PRE_MAPPING';
+  Phase _phase = Phase.preMapping;
   final Set<int> _known = {};
   late List<_MockDrone> _drones;
   final Map<String, _Hz> _hazards = {}; // key: "type:index"
@@ -72,11 +72,11 @@ class MockWorld {
   void skipToReady() {
     _initEntities();
     _startMapping(silent: true);
-    for (var i = 0; i < 6000 && _phase == 'MAPPING'; i++) {
+    for (var i = 0; i < 6000 && _phase == Phase.mapping; i++) {
       step(0.05);
     }
     _pendingAlerts.clear();
-    _setPhase('READY_FOR_EMERGENCY');
+    _setPhase(Phase.readyForEmergency);
     _tick = 0;
     _cloudReset = true;
     _newPoints.clear();
@@ -105,81 +105,79 @@ class MockWorld {
 
   void command(Command cmd) {
     switch (cmd.type) {
-      case 'reset':
+      case CommandType.reset:
         reset();
-        _pendingAlerts.add(const Alert(level: 'info', text: 'Scenario gereset'));
-      case 'start_mapping':
-        if (_allowed('PRE_MAPPING')) {
+        _pendingAlerts.add(const Alert(level: AlertLevel.info, text: 'Scenario gereset'));
+      case CommandType.startMapping:
+        if (_allowed(Phase.preMapping)) {
           _initEntities();
           _startMapping();
         }
-      case 'approve_map':
-        if (_allowed('MAPPING_COMPLETE')) {
-          _setPhase('READY_FOR_EMERGENCY');
-          _pendingAlerts.add(const Alert(level: 'info', text: 'Kaart goedgekeurd'));
+      case CommandType.approveMap:
+        if (_allowed(Phase.mappingComplete)) {
+          _setPhase(Phase.readyForEmergency);
+          _pendingAlerts.add(const Alert(level: AlertLevel.info, text: 'Kaart goedgekeurd'));
         }
-      case 'trigger_alarm':
-        if (_allowed('READY_FOR_EMERGENCY')) _alarm();
-      case 'ignite':
+      case CommandType.triggerAlarm:
+        if (_allowed(Phase.readyForEmergency)) _alarm();
+      case CommandType.ignite:
         final c = cmd.cell;
         // Like the backend: any open cell (floor, door, exit); the phase
         // does not change, the alarm is still triggered by the operator.
         if (c != null && _canIgnite(c[0], c[1])) {
           _addFire(c[1] * width + c[0], 0.5);
-          _pendingAlerts.add(Alert(level: 'warning', text: 'Brand gestart op [${c[0]},${c[1]}]'));
+          _pendingAlerts.add(Alert(level: AlertLevel.warning, text: 'Brand gestart op [${c[0]},${c[1]}]'));
         }
-      case 'land_all':
+      case CommandType.landAll:
         // Safety: every drone lands straight down where it is.
-        _setPhase('LANDING_ALL');
+        _setPhase(Phase.landingAll);
         for (final d in _drones) {
           d.landInPlace();
         }
-        _pendingAlerts.add(const Alert(level: 'critical', text: 'Alle drones landen'));
-      case 'inject_fault':
+        _pendingAlerts.add(const Alert(level: AlertLevel.critical, text: 'Alle drones landen'));
+      case CommandType.injectFault:
         _injectFault(cmd);
-      case 'cut_link':
+      case CommandType.cutLink:
         for (final d in _drones.where((d) => d.id == cmd.droneId && !d.out)) {
           d.cutLink();
-          _pendingAlerts.add(Alert(level: 'warning', text: 'Verbinding met ${d.id} verbroken', targetId: d.id));
+          _pendingAlerts.add(Alert(level: AlertLevel.warning, text: 'Verbinding met ${d.id} verbroken', targetId: d.id));
         }
     }
   }
-
-  static const _knownFaults = {'motor', 'ranger', 'flow', 'temp_sensor', 'battery_drain', 'battery_empty'};
 
   /// Jury / test command `inject_fault`: breaks a part of one drone. A
   /// refusal comes back as a `COMMAND_REJECTED` alert, like the backend.
   void _injectFault(Command cmd) {
     void reject(String why) => _pendingAlerts.add(
-        Alert(level: 'warning', text: 'Commando geweigerd: $why', targetId: cmd.droneId, code: 'COMMAND_REJECTED'));
+        Alert(level: AlertLevel.warning, text: 'Commando geweigerd: $why', targetId: cmd.droneId, code: AlertCode.commandRejected));
     final d = _drones.where((d) => d.id == cmd.droneId).firstOrNull;
     if (d == null) return reject('onbekende drone ${cmd.droneId}');
     final fault = cmd.fault;
-    if (!_knownFaults.contains(fault)) return reject('onbekende fout "$fault"');
-    if (d.mode == 'CRASHED' || d.mode == 'LOST') return reject('${_dn(d.id)} is al uitgevallen');
+    if (fault == null) return reject('geen fout opgegeven');
+    if (d.mode.isOut) return reject('${_dn(d.id)} is al uitgevallen');
     final wasFlying = d.airborne;
-    d.injectFault(fault!);
+    d.injectFault(fault);
     if (wasFlying && d.failed) d.taskLost = true;
     final part = switch (fault) {
-      'motor' => 'motor uitgevallen',
-      'ranger' => 'afstandssensor kapot',
-      'flow' => 'flowsensor kapot',
-      'temp_sensor' => 'temperatuursensor kapot',
-      _ => 'batterij leeg',
+      InjectFault.motor => 'motor uitgevallen',
+      InjectFault.ranger => 'afstandssensor kapot',
+      InjectFault.flow => 'flowsensor kapot',
+      InjectFault.tempSensor => 'temperatuursensor kapot',
+      InjectFault.batteryDrain || InjectFault.batteryEmpty => 'batterij leeg',
     };
-    final landing = d.mode == 'EMERGENCY_LANDING';
+    final landing = d.mode == DroneMode.emergencyLanding;
     _pendingAlerts.add(Alert(
-      level: landing ? 'critical' : 'warning',
+      level: landing ? AlertLevel.critical : AlertLevel.warning,
       text: '${_dn(d.id)}: $part${landing ? ', noodlanding' : ''}',
       targetId: d.id,
-      code: 'DRONE_FAULT',
+      code: AlertCode.droneFault,
     ));
   }
 
   /// True when the phase is [phase]; otherwise queues the backend's refusal.
-  bool _allowed(String phase) {
+  bool _allowed(Phase phase) {
     if (_phase == phase) return true;
-    _pendingAlerts.add(Alert(level: 'warning', text: 'Niet mogelijk in fase $_phase'));
+    _pendingAlerts.add(Alert(level: AlertLevel.warning, text: 'Niet mogelijk in fase ${_phase.wire}'));
     return false;
   }
 
@@ -187,16 +185,16 @@ class MockWorld {
     _tick++;
     _phaseTime += dt;
 
-    if (_phase == 'READY_FOR_EMERGENCY' &&
+    if (_phase == Phase.readyForEmergency &&
         autoAlarmAfter != null &&
         _phaseTime >= autoAlarmAfter!) {
       _alarm();
     }
 
     for (final d in _drones) {
-      d.step(dt, spin: _phase == 'MAPPING');
+      d.step(dt, spin: _phase == Phase.mapping);
       if (!d.airborne) continue;
-      if (_phase == 'MAPPING') {
+      if (_phase == Phase.mapping) {
         _markVisible(d.x, d.y, rangerMax);
         d.rangerTimer += dt;
         while (d.rangerTimer >= 1 / rangerHz) {
@@ -208,12 +206,12 @@ class MockWorld {
 
     _handOverLost();
 
-    if (_phase == 'MAPPING' && _drones.every((d) => d.mode == 'DOCKED' || (d.out && d.mode != 'EMERGENCY_LANDING'))) {
-      _setPhase('MAPPING_COMPLETE');
-      _pendingAlerts.add(const Alert(level: 'info', text: 'Mapping voltooid: kaart klaar voor goedkeuring'));
+    if (_phase == Phase.mapping && _drones.every((d) => d.mode == DroneMode.docked || (d.out && d.mode != DroneMode.emergencyLanding))) {
+      _setPhase(Phase.mappingComplete);
+      _pendingAlerts.add(const Alert(level: AlertLevel.info, text: 'Mapping voltooid: kaart klaar voor goedkeuring'));
     }
 
-    if (_phase == 'ALARM' || _phase == 'LANDING_ALL') {
+    if (_phase == Phase.alarm || _phase == Phase.landingAll) {
       _spreadTimer += dt;
       if (_spreadTimer >= 2.0) {
         _spreadTimer = 0;
@@ -240,20 +238,20 @@ class MockWorld {
         ],
         persons: [
           for (final p in _persons)
-            Person(id: p.id, x: p.x, y: p.y, status: p.status == 'ESCORT_PENDING' ? 'TRAPPED' : p.status, discovered: p.discovered, priority: p.status == 'SAFE' || p.status == 'ESCORTED' ? 0 : p.priority),
+            Person(id: p.id, x: p.x, y: p.y, status: p.status, discovered: p.discovered, priority: p.status == PersonStatus.safe || p.status == PersonStatus.escorted ? 0 : p.priority),
         ],
         routes: [
           for (final e in _escorts.where((e) => !e.approaching))
             RoutePath(
               id: 'r-escort-${e.person.id}',
-              kind: 'escort',
+              kind: RouteKind.escort,
               droneId: e.drone.id,
               points: [
                 [e.drone.x, e.drone.y],
                 ...e.wp.skip(e.next),
               ],
             ),
-          if (_guide case final g?) RoutePath(id: 'r-fire', kind: 'firefighter', droneId: g.drone.id, points: g.wp),
+          if (_guide case final g?) RoutePath(id: 'r-fire', kind: RouteKind.firefighter, droneId: g.drone.id, points: g.wp),
         ],
       );
 
@@ -263,22 +261,22 @@ class MockWorld {
   /// tick until a drone is free.
   void _handOverLost() {
     // A drone that failed in flight (fault, crash) hands over like a lost one.
-    for (final lost in _drones.where((d) => (d.mode == 'LOST' || (d.failed && d.taskLost)) && !_lostHandled.contains(d.id))) {
-      final isLost = lost.mode == 'LOST';
+    for (final lost in _drones.where((d) => (d.mode == DroneMode.lost || (d.failed && d.taskLost)) && !_lostHandled.contains(d.id))) {
+      final isLost = lost.mode == DroneMode.lost;
       final what = isLost ? 'verloren' : 'uitgevallen';
-      final code = isLost ? 'DRONE_LOST' : 'DRONE_FAULT';
-      final free = _drones.where((d) => d.linkOk && d.airborne && (d.mode == 'SCANNING' || d.mode == 'MAPPING')).toList();
+      final code = isLost ? AlertCode.droneLost : AlertCode.droneFault;
+      final free = _drones.where((d) => d.linkOk && d.airborne && (d.mode == DroneMode.scanning || d.mode == DroneMode.mapping)).toList();
       if (free.isEmpty) {
-        if (_phase == 'LANDING_ALL' || !_drones.any((d) => d.linkOk && d.airborne)) {
+        if (_phase == Phase.landingAll || !_drones.any((d) => d.linkOk && d.airborne)) {
           _lostHandled.add(lost.id);
-          _pendingAlerts.add(Alert(level: 'warning', text: 'Drone ${lost.id} $what', targetId: lost.id, code: code));
+          _pendingAlerts.add(Alert(level: AlertLevel.warning, text: 'Drone ${lost.id} $what', targetId: lost.id, code: code));
         }
         continue;
       }
       final taker = free.reduce((a, b) => _d2(a, [lost.x, lost.y]) <= _d2(b, [lost.x, lost.y]) ? a : b);
-      if (_phase == 'MAPPING' || _phase == 'ALARM') taker.takeOver(lost, mapping: _phase == 'MAPPING');
+      if (_phase == Phase.mapping || _phase == Phase.alarm) taker.takeOver(lost, mapping: _phase == Phase.mapping);
       _lostHandled.add(lost.id);
-      _pendingAlerts.add(Alert(level: 'warning', text: 'Drone ${lost.id} $what, ${taker.id} neemt over', targetId: lost.id, code: code));
+      _pendingAlerts.add(Alert(level: AlertLevel.warning, text: 'Drone ${lost.id} $what, ${taker.id} neemt over', targetId: lost.id, code: code));
     }
   }
 
@@ -307,30 +305,30 @@ class MockWorld {
       _MockPerson('p1', _c(35), _c(4), 1),
       _MockPerson('p2', _c(17), _c(20), 2),
     ];
-    _setPhase('PRE_MAPPING');
+    _setPhase(Phase.preMapping);
   }
 
   void _startMapping({bool silent = false}) {
-    _setPhase('MAPPING');
+    _setPhase(Phase.mapping);
     for (final d in _drones) {
       d.launch(mapping: true);
     }
-    if (!silent) _pendingAlerts.add(const Alert(level: 'info', text: 'Mapping gestart'));
+    if (!silent) _pendingAlerts.add(const Alert(level: AlertLevel.info, text: 'Mapping gestart'));
   }
 
   void _alarm() {
-    if (_phase == 'ALARM') return;
-    if (!_hazards.values.any((h) => h.type == 'fire')) {
+    if (_phase == Phase.alarm) return;
+    if (!_hazards.values.any((h) => h.type == HazardType.fire)) {
       _addFire(20 * width + 34, 0.6); // the lab, at the back
     }
-    _setPhase('ALARM');
-    _pendingAlerts.add(const Alert(level: 'critical', text: 'Brandalarm! Drones vertrekken'));
+    _setPhase(Phase.alarm);
+    _pendingAlerts.add(const Alert(level: AlertLevel.critical, text: 'Brandalarm! Drones vertrekken'));
     for (final d in _drones) {
       d.launch(mapping: false);
     }
   }
 
-  void _setPhase(String p) {
+  void _setPhase(Phase p) {
     _phase = p;
     _phaseTime = 0;
   }
@@ -343,7 +341,7 @@ class MockWorld {
   // --- fire & smoke ---------------------------------------------------------
 
   void _addFire(int index, double intensity) {
-    _hazards['fire:$index'] ??= _Hz(index, 'fire', intensity);
+    _hazards['fire:$index'] ??= _Hz(index, HazardType.fire, intensity);
   }
 
   /// Same rule as the backend's `Scenario.Ignite`: floor, door or exit.
@@ -359,7 +357,7 @@ class MockWorld {
   }
 
   void _spread() {
-    final fires = _hazards.values.where((h) => h.type == 'fire').toList();
+    final fires = _hazards.values.where((h) => h.type == HazardType.fire).toList();
     for (final f in fires) {
       f.intensity = min(1.0, f.intensity + 0.08);
       if (fires.length < 60 && _rng.nextDouble() < 0.6) {
@@ -376,7 +374,7 @@ class MockWorld {
     // Smoke: open cells within 4 steps of a fire (through doors, not walls).
     final dist = <int, int>{};
     final queue = <int>[];
-    for (final f in _hazards.values.where((h) => h.type == 'fire')) {
+    for (final f in _hazards.values.where((h) => h.type == HazardType.fire)) {
       dist[f.index] = 0;
       queue.add(f.index);
     }
@@ -396,7 +394,7 @@ class MockWorld {
     }
     dist.forEach((i, d) {
       if (d == 0 || (i % 2 != 0)) return; // sparse smoke markers
-      final s = _hazards['smoke:$i'] ??= _Hz(i, 'smoke', 0);
+      final s = _hazards['smoke:$i'] ??= _Hz(i, HazardType.smoke, 0);
       s.intensity = max(s.intensity, 0.7 - d * 0.12);
     });
   }
@@ -408,8 +406,8 @@ class MockWorld {
         final cx = h.index % width, cy = h.index ~/ width;
         if (_withinSight(cx0, cy0, cx, cy)) {
           h.discovered = true;
-          if (h.type == 'fire' && !_hazards.values.any((o) => o != h && o.type == 'fire' && o.discovered)) {
-            _pendingAlerts.add(Alert(level: 'warning', text: 'Brand gedetecteerd in ${_roomName(cx, cy)}'));
+          if (h.type == HazardType.fire && !_hazards.values.any((o) => o != h && o.type == HazardType.fire && o.discovered)) {
+            _pendingAlerts.add(Alert(level: AlertLevel.warning, text: 'Brand gedetecteerd in ${_roomName(cx, cy)}'));
           }
         }
       }
@@ -418,7 +416,7 @@ class MockWorld {
           p.discovered = true;
           p.discoveredAt = _phaseTime;
           final cx = (p.x / cellSize).floor(), cy = (p.y / cellSize).floor();
-          _pendingAlerts.add(Alert(level: 'critical', text: 'Persoon gevonden in ${_roomName(cx, cy)}', targetId: p.id));
+          _pendingAlerts.add(Alert(level: AlertLevel.critical, text: 'Persoon gevonden in ${_roomName(cx, cy)}', targetId: p.id));
         }
       }
     }
@@ -449,7 +447,7 @@ class MockWorld {
   /// Fire cells plus their direct neighbours: routes keep clear of these.
   Set<int> _fireZone({bool margin = true}) {
     final out = <int>{};
-    for (final h in _hazards.values.where((h) => h.type == 'fire')) {
+    for (final h in _hazards.values.where((h) => h.type == HazardType.fire)) {
       out.add(h.index);
       if (!margin) continue;
       final cx = h.index % width, cy = h.index ~/ width;
@@ -528,9 +526,9 @@ class MockWorld {
   /// near the nearest discovered fire. Of the safe exits the one closest to the
   /// fire; when none is safe, the one furthest from it.
   List<List<double>>? _planGuide() {
-    final fires = _hazards.values.where((h) => h.type == 'fire' && h.discovered).toList();
+    final fires = _hazards.values.where((h) => h.type == HazardType.fire && h.discovered).toList();
     if (fires.isEmpty) return null;
-    final all = _hazards.values.where((h) => h.type == 'fire').toList();
+    final all = _hazards.values.where((h) => h.type == HazardType.fire).toList();
     double d2(int ex, int ey, _Hz h) => (pow(ex - h.index % width, 2) + pow(ey - h.index ~/ width, 2)).toDouble();
     double nearestFire(List<int> e) => all.map((h) => d2(e[0], e[1], h)).reduce(min);
     const safeCells = 5; // an exit closer than this to any fire is on fire
@@ -574,68 +572,73 @@ class MockWorld {
   void _rescue(double dt) {
     // A drone that lost its link / was sent home releases its task.
     _escorts.removeWhere((e) {
-      if (e.drone.mode == 'ESCORTING_PERSON') return false;
+      if (e.drone.mode == DroneMode.escortingPerson) return false;
       e.person
-        ..status = 'TRAPPED'
+        ..status = PersonStatus.trapped
+        ..escortPending = false
         ..discoveredAt = _phaseTime;
       return true;
     });
-    if (_guide != null && _guide!.drone.mode != 'GUIDING_FIREFIGHTERS') _guide = null;
+    if (_guide != null && _guide!.drone.mode != DroneMode.guidingFirefighters) _guide = null;
 
-    final fireKnown = _hazards.values.any((h) => h.type == 'fire' && h.discovered);
+    final fireKnown = _hazards.values.any((h) => h.type == HazardType.fire && h.discovered);
     // The search for persons comes first: the guide only takes a drone once
     // everyone is found (or after a while), otherwise a room is never visited.
     final searchDone = _persons.every((p) => p.discovered) || _phaseTime > guideAfter;
     if (_guide == null && fireKnown && searchDone) {
       final wp = _planGuide();
-      final free = _drones.where((d) => d.mode == 'SCANNING' && d.airborne).toList();
+      final free = _drones.where((d) => d.mode == DroneMode.scanning && d.airborne).toList();
       if (wp != null && free.isNotEmpty) {
         final d = free.reduce((a, b) => _d2(a, wp.first) <= _d2(b, wp.first) ? a : b);
         final lead = _plan(d.x, d.y, (cx, cy) => (cx * cellSize - wp.first[0]).abs() < cellSize && (cy * cellSize - wp.first[1]).abs() < cellSize, const {});
         d.guide([...(lead ?? [[d.x, d.y]]), ...wp]);
         _guide = _Guide(d, wp);
-        _pendingAlerts.add(Alert(level: 'info', text: '${_dn(d.id)} leidt de brandweer naar de brand', targetId: d.id));
+        _pendingAlerts.add(Alert(level: AlertLevel.info, text: '${_dn(d.id)} leidt de brandweer naar de brand', targetId: d.id));
       }
     }
 
     // Most urgent person first (lowest priority number).
-    final waiting = _persons.where((p) => p.discovered && p.status == 'TRAPPED' && _phaseTime - p.discoveredAt >= escortDelay).toList()
+    final waiting = _persons.where((p) => p.discovered && p.status == PersonStatus.trapped && !p.escortPending && _phaseTime - p.discoveredAt >= escortDelay).toList()
       ..sort((a, b) => a.priority.compareTo(b.priority));
     for (final p in waiting) {
-      final free = _drones.where((d) => d.mode == 'SCANNING' && d.airborne).toList();
+      final free = _drones.where((d) => d.mode == DroneMode.scanning && d.airborne).toList();
       if (free.isEmpty) break;
       final d = free.reduce((a, b) => _d2(a, [p.x, p.y]) <= _d2(b, [p.x, p.y]) ? a : b);
       final cx = (p.x / cellSize).floor(), cy = (p.y / cellSize).floor();
       final to = _plan(d.x, d.y, (x, y) => x == cx && y == cy, const {});
       if (to == null) continue;
       d.escort(to);
-      p.status = 'ESCORT_PENDING';
+      p.escortPending = true;
       _escorts.add(_Escort(p, d));
-      _pendingAlerts.add(Alert(level: 'info', text: '${_dn(d.id)} gaat naar persoon ${p.id}', targetId: p.id));
+      _pendingAlerts.add(Alert(level: AlertLevel.info, text: '${_dn(d.id)} gaat naar persoon ${p.id}', targetId: p.id));
     }
     for (final e in _escorts.toList()) {
       if (e.approaching) {
         if (!e.drone.idle) continue;
         if (unresponsive.contains(e.person.id)) {
           // Found, but does not follow the drone: waits for the firefighters.
-          e.person.status = 'UNRESPONSIVE';
+          e.person
+            ..status = PersonStatus.unresponsive
+            ..escortPending = false;
           e.drone.resumePatrol();
           _escorts.remove(e);
-          _pendingAlerts.add(Alert(level: 'warning', text: 'Persoon ${e.person.id} reageert niet', targetId: e.person.id));
+          _pendingAlerts.add(Alert(level: AlertLevel.warning, text: 'Persoon ${e.person.id} reageert niet', targetId: e.person.id));
           continue;
         }
         final wp = _planToExit(e.person.x, e.person.y);
         if (wp == null) {
-          e.person.status = 'TRAPPED';
-          e.person.discoveredAt = _phaseTime;
+          e.person
+            ..status = PersonStatus.trapped
+            ..escortPending = false
+            ..discoveredAt = _phaseTime;
           e.drone.resumePatrol();
           _escorts.remove(e);
           if (_noExit.add(e.person.id)) {
             _pendingAlerts.add(Alert(
-              level: 'critical',
+              level: AlertLevel.critical,
               text: 'Geen veilige uitgang voor persoon ${e.person.id}',
               targetId: e.person.id,
-              code: 'NO_SAFE_EXIT',
+              code: AlertCode.noSafeExit,
             ));
           }
           continue;
@@ -650,17 +653,19 @@ class MockWorld {
             _addFire(cy * width + 36, 0.7);
           }
         }
-        e.person.status = 'ESCORTED';
+        e.person
+          ..status = PersonStatus.escorted
+          ..escortPending = false;
         e.wp = e.announced = wp;
         e.next = 1;
-        _pendingAlerts.add(Alert(level: 'info', text: 'Persoon ${e.person.id} wordt naar de uitgang begeleid', targetId: e.person.id));
+        _pendingAlerts.add(Alert(level: AlertLevel.info, text: 'Persoon ${e.person.id} wordt naar de uitgang begeleid', targetId: e.person.id));
         continue;
       }
       if (_follow(e, dt)) {
-        e.person.status = 'SAFE';
+        e.person.status = PersonStatus.safe;
         e.drone.resumePatrol();
         _escorts.remove(e);
-        _pendingAlerts.add(Alert(level: 'info', text: 'Persoon ${e.person.id} is in veiligheid', targetId: e.person.id));
+        _pendingAlerts.add(Alert(level: AlertLevel.info, text: 'Persoon ${e.person.id} is in veiligheid', targetId: e.person.id));
       }
     }
   }
@@ -697,14 +702,14 @@ class MockWorld {
   /// Re-plans every route after the fire changed; announces a route only when
   /// it deviates significantly from the last announced one.
   void _replan() {
-    if (_phase != 'ALARM') return;
+    if (_phase != Phase.alarm) return;
     for (final e in _escorts.where((e) => !e.approaching)) {
       final fresh = _planToExit(e.drone.x, e.drone.y);
       if (fresh == null) continue;
       if (_deviation(e.announced, fresh) > routeDeviation) {
         e.wp = e.announced = fresh;
         e.next = 1;
-        _pendingAlerts.add(Alert(level: 'warning', text: 'Route gewijzigd', targetId: e.drone.id));
+        _pendingAlerts.add(Alert(level: AlertLevel.warning, text: 'Route gewijzigd', targetId: e.drone.id));
       }
     }
     if (_guide case final g?) {
@@ -712,7 +717,7 @@ class MockWorld {
       if (fresh != null && _deviation(g.announced, fresh) > routeDeviation) {
         g.wp = g.announced = fresh;
         g.drone.guide(fresh);
-        _pendingAlerts.add(Alert(level: 'warning', text: 'Route gewijzigd', targetId: g.drone.id));
+        _pendingAlerts.add(Alert(level: AlertLevel.warning, text: 'Route gewijzigd', targetId: g.drone.id));
       }
     }
   }
@@ -722,20 +727,15 @@ class MockWorld {
     return dx * dx + dy * dy <= seeRadius * seeRadius && _lineOfSight(x0, y0, x1, y1);
   }
 
-  String _roomName(int cx, int cy) {
-    for (final r in map.rooms) {
-      if (r.cells.any((c) => c[0] == cx && c[1] == cy)) return r.name;
-    }
-    return 'het gebouw';
-  }
+  String _roomName(int cx, int cy) => map.roomAt(cx, cy)?.name ?? 'het gebouw';
 
   Sensors _sensorsAt(_MockDrone d) {
     var temp = 21.0, co = 0.0;
     for (final h in _hazards.values) {
       final hx = _c(h.index % width), hy = _c(h.index ~/ width);
       final r2 = pow(hx - d.x, 2) + pow(hy - d.y, 2) + 1;
-      if (h.type == 'fire') temp += 120 * h.intensity / r2;
-      if (h.type == 'smoke') co += 40 * h.intensity / r2;
+      if (h.type == HazardType.fire) temp += 120 * h.intensity / r2;
+      if (h.type == HazardType.smoke) co += 40 * h.intensity / r2;
     }
     return Sensors(tempC: double.parse(temp.toStringAsFixed(1)), coPpm: co.roundToDouble());
   }
@@ -897,7 +897,7 @@ class MockWorld {
 
 class _Hz {
   final int index;
-  final String type;
+  final HazardType type;
   double intensity;
   bool discovered = false;
 
@@ -911,8 +911,10 @@ class _MockPerson {
   bool discovered = false;
   double discoveredAt = 0; // _phaseTime when found
 
-  /// TRAPPED | ESCORT_PENDING (drone on its way, still TRAPPED on the wire) | ESCORTED | SAFE
-  String status = 'TRAPPED';
+  PersonStatus status = PersonStatus.trapped;
+
+  /// A drone is on its way (still `TRAPPED` on the wire).
+  bool escortPending = false;
 
   _MockPerson(this.id, this.x, this.y, this.priority);
 }
@@ -941,7 +943,7 @@ class _MockDrone {
   final Dock dock;
   final List<List<int>> path;
 
-  String mode = 'DOCKED';
+  DroneMode mode = DroneMode.docked;
   late double x = dock.x, y = dock.y, z = dock.z;
   double yaw = 90;
   double battery = 0.95;
@@ -962,52 +964,54 @@ class _MockDrone {
 
   _MockDrone(this.id, this.dock, this.path);
 
-  bool get airborne => mode != 'DOCKED' && mode != 'LANDED' && z > 0.3;
+  bool get airborne => mode != DroneMode.docked && mode != DroneMode.landed && z > 0.3;
 
   /// Fault, emergency landing or crash: out of the mission.
-  bool get failed => mode == 'FAULT' || mode == 'CRASHED' || mode == 'EMERGENCY_LANDING';
+  bool get failed => mode == DroneMode.fault || mode == DroneMode.crashed || mode == DroneMode.emergencyLanding;
 
   /// Failed or lost: takes no more tasks.
-  bool get out => failed || mode == 'LOST';
+  bool get out => failed || mode == DroneMode.lost;
 
   /// Breaks a part. Flying: a soft emergency landing (a motor failure ends
   /// in a crash); on the ground: `FAULT`. A broken temperature sensor does
   /// not stop the flight, and a draining battery sends the drone home.
-  void injectFault(String fault) {
+  void injectFault(InjectFault fault) {
     final onGround = !airborne;
     final part = switch (fault) {
-      'motor' => 'motor_m2',
-      'ranger' => 'ranger_front',
-      'flow' => 'flow',
-      'temp_sensor' => 'temp_sensor',
-      _ => 'battery',
+      InjectFault.motor => 'motor_m2',
+      InjectFault.ranger => 'ranger_front',
+      InjectFault.flow => 'flow',
+      InjectFault.tempSensor => 'temp_sensor',
+      InjectFault.batteryDrain || InjectFault.batteryEmpty => 'battery',
     };
     if (!faults.contains(part)) faults.add(part);
     switch (fault) {
-      case 'temp_sensor':
+      case InjectFault.tempSensor:
         return;
-      case 'battery_drain':
+      case InjectFault.batteryDrain:
         battery = min(battery, 0.18);
         returnHome();
         return;
-      case 'battery_empty':
+      case InjectFault.batteryEmpty:
         battery = 0;
-      case 'motor':
+      case InjectFault.motor:
         _crashOnLanding = !onGround;
+      case InjectFault.ranger || InjectFault.flow:
+        break;
     }
     _patrol = false;
     _queue.clear();
     if (onGround) {
-      mode = 'FAULT';
+      mode = DroneMode.fault;
     } else {
-      mode = 'EMERGENCY_LANDING';
+      mode = DroneMode.emergencyLanding;
       _queue.add([x, y, 0]);
     }
   }
 
   void launch({required bool mapping}) {
-    if (mode != 'DOCKED' || !linkOk) return;
-    mode = 'LAUNCHING';
+    if (mode != DroneMode.docked || !linkOk) return;
+    mode = DroneMode.launching;
     _patrol = !mapping;
     _queue
       ..clear()
@@ -1031,7 +1035,7 @@ class _MockDrone {
 
   /// Fly along [pts] (meters) to a person.
   void escort(List<List<double>> pts) {
-    mode = 'ESCORTING_PERSON';
+    mode = DroneMode.escortingPerson;
     _patrol = false;
     _queue
       ..clear()
@@ -1040,7 +1044,7 @@ class _MockDrone {
 
   /// Fly along [pts] to the firefighters' meeting point, then hover.
   void guide(List<List<double>> pts) {
-    mode = 'GUIDING_FIREFIGHTERS';
+    mode = DroneMode.guidingFirefighters;
     _patrol = false;
     _queue
       ..clear()
@@ -1048,15 +1052,15 @@ class _MockDrone {
   }
 
   void resumePatrol() {
-    mode = 'SCANNING';
+    mode = DroneMode.scanning;
     _patrol = true;
     _queue.clear();
     _queuePath(false);
   }
 
   void returnHome() {
-    if (mode == 'DOCKED' || mode == 'LANDED' || failed || !linkOk) return;
-    mode = 'RETURNING';
+    if (mode == DroneMode.docked || mode == DroneMode.landed || failed || !linkOk) return;
+    mode = DroneMode.returning;
     _patrol = false;
     _queue
       ..clear()
@@ -1067,8 +1071,8 @@ class _MockDrone {
 
   /// Straight down, no go_to first (backend `LandAllMission`).
   void landInPlace() {
-    if (mode == 'DOCKED' || mode == 'LANDED' || out || !linkOk) return;
-    mode = 'LANDING';
+    if (mode == DroneMode.docked || mode == DroneMode.landed || out || !linkOk) return;
+    mode = DroneMode.landing;
     _patrol = false;
     _queue
       ..clear()
@@ -1079,8 +1083,8 @@ class _MockDrone {
   void cutLink() {
     linkOk = false;
     _noLink = 0;
-    if (mode == 'DOCKED' || mode == 'LANDED') return;
-    mode = 'LANDING';
+    if (mode == DroneMode.docked || mode == DroneMode.landed) return;
+    mode = DroneMode.landing;
     _patrol = false;
     _queue
       ..clear()
@@ -1094,12 +1098,12 @@ class _MockDrone {
   }
 
   void step(double dt, {required bool spin}) {
-    if (!linkOk && mode != 'DOCKED') {
+    if (!linkOk && mode != DroneMode.docked) {
       _noLink += dt;
-      if (_noLink >= lostAfter && mode != 'LOST') mode = 'LOST';
+      if (_noLink >= lostAfter && mode != DroneMode.lost) mode = DroneMode.lost;
     }
-    if (mode == 'DOCKED' || mode == 'LANDED' || mode == 'FAULT' || mode == 'CRASHED') {
-      if (mode == 'DOCKED') battery = min(1.0, battery + 0.002 * dt);
+    if (mode == DroneMode.docked || mode == DroneMode.landed || mode == DroneMode.fault || mode == DroneMode.crashed) {
+      if (mode == DroneMode.docked) battery = min(1.0, battery + 0.002 * dt);
       return;
     }
     if (!faults.contains('battery')) battery = max(0.0, battery - 0.004 * dt);
@@ -1116,7 +1120,7 @@ class _MockDrone {
         z = t[2];
         budget -= dist;
         _queue.removeAt(0);
-        if (mode == 'LAUNCHING') mode = _patrol ? 'SCANNING' : 'MAPPING';
+        if (mode == DroneMode.launching) mode = _patrol ? DroneMode.scanning : DroneMode.mapping;
       } else {
         x += dx / dist * budget;
         y += dy / dist * budget;
@@ -1130,14 +1134,14 @@ class _MockDrone {
 
     if (_queue.isEmpty) {
       switch (mode) {
-        case 'RETURNING':
-          mode = 'DOCKED';
+        case DroneMode.returning:
+          mode = DroneMode.docked;
           yaw = 90;
-        case 'LANDING':
-          mode = 'LANDED';
-        case 'EMERGENCY_LANDING':
-          mode = _crashOnLanding ? 'CRASHED' : 'FAULT';
-        case 'ESCORTING_PERSON' || 'GUIDING_FIREFIGHTERS':
+        case DroneMode.landing:
+          mode = DroneMode.landed;
+        case DroneMode.emergencyLanding:
+          mode = _crashOnLanding ? DroneMode.crashed : DroneMode.fault;
+        case DroneMode.escortingPerson || DroneMode.guidingFirefighters:
           break; // the world drives / the drone hovers
         case _ when _patrol:
           _queuePath(false); // keep patrolling during the alarm
@@ -1157,11 +1161,11 @@ class _MockDrone {
         battery: battery,
         linkOk: linkOk,
         led: switch (mode) {
-          'MAPPING' => '#00a0ff',
-          'SCANNING' => '#ff3030',
-          'RETURNING' => '#ffaa00',
-          'LAUNCHING' => '#ffffff',
-          'FAULT' || 'EMERGENCY_LANDING' || 'CRASHED' => '#ff0000',
+          DroneMode.mapping => '#00a0ff',
+          DroneMode.scanning => '#ff3030',
+          DroneMode.returning => '#ffaa00',
+          DroneMode.launching => '#ffffff',
+          DroneMode.fault || DroneMode.emergencyLanding || DroneMode.crashed => '#ff0000',
           _ => '#000000',
         },
         sensors: faults.contains('temp_sensor') ? Sensors(tempC: null, coPpm: sensors.coPpm) : sensors,

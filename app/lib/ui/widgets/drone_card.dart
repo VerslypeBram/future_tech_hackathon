@@ -66,11 +66,11 @@ class DroneCard extends StatelessWidget {
                 if (trailing != null) ...[const SizedBox(width: AppSpace.sm), trailing!],
               ],
             ),
-            if (d.mode == 'GUIDING_FIREFIGHTERS') ...[
+            if (d.mode == DroneMode.guidingFirefighters) ...[
               const SizedBox(height: AppSpace.sm),
               Row(
                 children: [
-                  Icon(Icons.local_fire_department, size: 16, color: AppColors.info),
+                  const Icon(Icons.local_fire_department, size: 16, color: AppColors.info),
                   const SizedBox(width: AppSpace.xs),
                   Flexible(
                     child: Text(
@@ -83,14 +83,14 @@ class DroneCard extends StatelessWidget {
                 ],
               ),
             ],
-            if (d.faults.isNotEmpty || faultModes.contains(d.mode)) _FaultRow(d),
+            if (d.faults.isNotEmpty || d.mode.isFailure) _FaultRow(d),
             const SizedBox(height: AppSpace.md),
             BatteryBar(d.battery),
             if (isLowBattery(d)) ...[
               const SizedBox(height: AppSpace.xs),
               _Reading(
                 Icons.battery_alert,
-                d.mode == 'RETURNING' ? 'Batterij laag: drone keert terug' : 'Batterij laag',
+                d.mode == DroneMode.returning ? 'Batterij laag: drone keert terug' : 'Batterij laag',
                 d.battery < 0.15 ? AppColors.critical : AppColors.warning,
               ),
             ],
@@ -160,8 +160,9 @@ class _FaultRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final style = droneModeStyle(drone.mode);
-    final color = faultModes.contains(drone.mode) ? style.color : AppColors.warning;
+    final failure = drone.mode.isFailure;
+    final style = droneModeStyle(drone.mode, raw: drone.unknownMode);
+    final color = failure ? style.color : AppColors.warning;
     final parts = drone.faults.map(faultLabel).toSet().toList();
     return Padding(
       padding: const EdgeInsets.only(top: AppSpace.sm),
@@ -174,7 +175,7 @@ class _FaultRow extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: AppSpace.sm, vertical: AppSpace.xs),
         child: Row(
           children: [
-            Icon(faultModes.contains(drone.mode) ? style.icon : Icons.build_circle_outlined, size: 16, color: color),
+            Icon(failure ? style.icon : Icons.build_circle_outlined, size: 16, color: color),
             const SizedBox(width: AppSpace.xs),
             Expanded(
               child: Text(
@@ -188,10 +189,10 @@ class _FaultRow extends StatelessWidget {
     );
   }
 
-  static String _modeText(String mode) => switch (mode) {
-        'CRASHED' => 'Neergestort: uit de missie tot reset',
-        'EMERGENCY_LANDING' => 'Landt zelf na een storing',
-        'FAULT' => 'Storing: kan geen taken aannemen',
+  static String _modeText(DroneMode mode) => switch (mode) {
+        DroneMode.crashed => 'Neergestort: uit de missie tot reset',
+        DroneMode.emergencyLanding => 'Landt zelf na een storing',
+        DroneMode.fault => 'Storing: kan geen taken aannemen',
         _ => 'Verbinding kwijt: laatste positie getoond',
       };
 }

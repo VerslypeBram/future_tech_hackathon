@@ -6,7 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 // 6x4 grid, cell 1 m. Room "Lokaal 3" = cells (1..2, 0..1); its door is (1,2);
 // the corridor is row 3.
-MapData _map() => MapData(
+MapData _map() => const MapData(
       width: 6,
       height: 4,
       cellSize: 1,
@@ -16,12 +16,12 @@ MapData _map() => MapData(
         1, 2, 1, 1, 1, 1,
         0, 0, 0, 0, 0, 0,
       ],
-      rooms: const [
+      rooms: [
         Room(id: 'room3', name: 'Lokaal 3', cells: [[1, 1], [2, 1]]),
       ],
     );
 
-Drone _drone({String mode = 'GUIDING_FIREFIGHTERS', String led = '#ffffff', double x = 1.5, double y = 3.2}) =>
+Drone _drone({DroneMode mode = DroneMode.guidingFirefighters, String led = '#ffffff', double x = 1.5, double y = 3.2}) =>
     Drone(
       id: 'cf1',
       mode: mode,
@@ -47,7 +47,7 @@ void main() {
   test('chip: lit door vs. still flying', () {
     expect(droneStyle(_drone()).label, 'Deur verlicht');
     expect(droneStyle(_drone(led: '#000000')).label, 'Naar deur');
-    expect(droneStyle(_drone(mode: 'SCANNING', led: '#000000')).label, 'Scannen');
+    expect(droneStyle(_drone(mode: DroneMode.scanning, led: '#000000')).label, 'Scannen');
   });
 
   testWidgets('card shows the lit door and room', (tester) async {
