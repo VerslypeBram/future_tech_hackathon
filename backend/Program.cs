@@ -24,6 +24,13 @@ builder.Services.AddSingleton<IRoutingService, RoutingService>();
 builder.Services.AddSingleton<ScenarioRunner>(sp =>
     new ScenarioRunner(sp.GetRequiredService<IBuildingRepository>().Get(), sp.GetRequiredService<IDroneControl>(),
         explore: !string.Equals(sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<SimulationOptions>>().Value.MappingMode, "lanes", StringComparison.OrdinalIgnoreCase)));
+// the other floors (shared/floors/*.json), each with its own simulated drones
+builder.Services.AddSingleton<FloorScanService>(sp =>
+{
+    var mapFile = Path.GetFullPath(Path.Combine(sp.GetRequiredService<IWebHostEnvironment>().ContentRootPath,
+        sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<SimulationOptions>>().Value.MapFile));
+    return FloorScanService.Load(mapFile, sp.GetRequiredService<IBuildingRepository>().Get(), sp.GetRequiredService<ILogger<FloorScanService>>());
+});
 builder.Services.AddSingleton<ICommandService, CommandService>();
 
 // Drone channel (/drones WebSocket, registry, control)

@@ -125,6 +125,27 @@ public class FireDoorBeaconMission
             alerts.Add(new AlertDto(AlertLevel.Info, $"{drone.Id} licht de deur van {slot.RoomName} bij: hier is brand", drone.Id));
         }
 
+        // rebalance: a door earlier in the list (e.g. the first door of a newly found burning room) is still free while a drone
+        // hangs at a later one (e.g. the second door of another burning room): move that drone, so every burning room is shown
+        while (true)
+        {
+            var free = _slots.FindIndex(s => !_byDrone.Values.Any(h => h.Slot.Key == s.Key));
+            if (free < 0) break;
+            var later = _byDrone
+                .Select(kv => (Id: kv.Key, Index: _slots.FindIndex(s => s.Key == kv.Value.Slot.Key)))
+                .Where(x => x.Index > free)
+                .OrderByDescending(x => x.Index)
+                .FirstOrDefault();
+            if (later.Id is null || !byId.TryGetValue(later.Id, out var mover)) break;
+
+            var slot = _slots[free];
+            _byDrone[later.Id] = new Hover { Slot = slot };
+            await _control.SetLedAsync(later.Id, _opt.OffLed, ct);
+            await _control.GoToAsync(later.Id, slot.Hover.X, slot.Hover.Y, _opt.FlightHeight, slot.YawDegrees,
+                Math.Max(0.3, Distance((mover.X, mover.Y), slot.Hover) / _opt.DroneSpeed), ct);
+            alerts.Add(new AlertDto(AlertLevel.Info, $"{later.Id} licht de deur van {slot.RoomName} bij: hier is brand", later.Id));
+        }
+
         // arrive: light on once in place
         foreach (var (id, hover) in _byDrone)
         {
@@ -143,10 +164,27 @@ public class FireDoorBeaconMission
 
     // --- slots ---------------------------------------------------------------
 
-    /// <summary>Every door of a room with a discovered fire, rooms in id order, doors row-major.</summary>
+    /// <summary>The rooms with a discovered fire (id order) that have at least one door slot.</summary>
+    public IReadOnlyList<string> BurningRooms => _slots.Select(s => s.RoomId).Distinct().ToList();
+
+    /// <summary>
+    /// Every door of a room with a discovered fire. Interleaved per room (first door of every burning room, then the second
+    /// door of every burning room, ...), so with few free drones every burning room gets a drone before a room gets a second one.
+    /// </summary>
     private List<Slot> FindSlots()
     {
+        var perRoom = FindSlotsPerRoom();
         var slots = new List<Slot>();
+        for (var i = 0; perRoom.Any(r => i < r.Count); i++)
+            foreach (var room in perRoom)
+                if (i < room.Count) slots.Add(room[i]);
+        return slots;
+    }
+
+    /// <summary>Per room with a discovered fire (rooms in id order): its doors, row-major.</summary>
+    private List<List<Slot>> FindSlotsPerRoom()
+    {
+        var result = new List<List<Slot>>();
         foreach (var room in _map.Rooms.OrderBy(r => r.Id, StringComparer.Ordinal))
         {
             var cells = room.Cells.Select(c => (Cx: c[0], Cy: c[1])).ToHashSet();
@@ -158,6 +196,7 @@ public class FireDoorBeaconMission
                 .Distinct()
                 .OrderBy(d => d.Cy).ThenBy(d => d.Cx);
 
+            var slots = new List<Slot>();
             foreach (var door in doors)
             {
                 var spot = HoverSpot(door, cells);
@@ -166,8 +205,9 @@ public class FireDoorBeaconMission
                 var yaw = Math.Atan2(dy - spot.Value.Y, dx - spot.Value.X) * 180.0 / Math.PI;
                 slots.Add(new Slot($"{room.Id}:{door.Cx},{door.Cy}", room.Id, room.Name, door, spot.Value, yaw));
             }
+            if (slots.Count > 0) result.Add(slots);
         }
-        return slots;
+        return result;
     }
 
     /// <summary>The spot outside the door, away from the room: step through the door and a bit further, as far as it stays walkable.</summary>

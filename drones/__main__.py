@@ -16,6 +16,8 @@ from .sim.params import DEFAULT_PARAMS
 
 # Demo: a real Crazyflie 2.1 with decks flies ~5 min, too short to map the 60 m demo floor in one go.
 DEMO_BATTERY_MINUTES = 15.0
+# Demo: the simulated drones run this many times faster than real time (physics and battery alike).
+DEMO_SPEED = 3
 
 
 def main():
@@ -29,6 +31,8 @@ def main():
     parser.add_argument("--battery-minutes", type=float, default=DEMO_BATTERY_MINUTES,
                         help=f"simulated flight time on a full battery (default {DEMO_BATTERY_MINUTES:g} for the demo; "
                              f"a real Crazyflie 2.1 with decks: ~{DEFAULT_PARAMS.battery_flight_time_s / 60:g})")
+    parser.add_argument("--speed", type=int, default=DEMO_SPEED,
+                        help=f"fast-forward the simulation (default {DEMO_SPEED} for the demo; 1 = real time)")
     parser.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args()
 
@@ -44,10 +48,10 @@ def main():
     params = dataclasses.replace(DEFAULT_PARAMS, battery_flight_time_s=max(1.0, args.battery_minutes) * 60.0)
     swarm = Swarm(spawn_points(building["docks"], count), core=args.core, params=params)
     url = args.url or f"ws://{args.host}:{args.port}/drones"
-    logging.info("%d drones (%s core), battery %.0f min, backend %s",
-                 len(swarm), next(iter(swarm)).core_name, args.battery_minutes, url)
+    logging.info("%d drones (%s core), battery %.0f min, speed x%d, backend %s",
+                 len(swarm), next(iter(swarm)).core_name, args.battery_minutes, args.speed, url)
 
-    bridge = DroneBridge(url, swarm, Geofence.from_map(building), Grid.from_map(building))
+    bridge = DroneBridge(url, swarm, Geofence.from_map(building), Grid.from_map(building), time_scale=args.speed)
     try:
         asyncio.run(bridge.run())
     except KeyboardInterrupt:

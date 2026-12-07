@@ -21,11 +21,14 @@ public class SimulationWorker : BackgroundService
     private readonly SimulationOptions _options;
     private readonly ILogger<SimulationWorker> _logger;
     private readonly ScenarioRunner _runner;
+    private readonly FloorScanService _floors;
+    private bool _groundMapped;
     private readonly ICommandService _commands;
     private bool _errorLogged;
 
     public SimulationWorker(
         ScenarioRunner runner,
+        FloorScanService floors,
         ICommandService commands,
         IHubContext<SimulationHub> hub,
         ISimulationStateRepository state,
@@ -33,6 +36,7 @@ public class SimulationWorker : BackgroundService
         ILogger<SimulationWorker> logger)
     {
         _runner = runner;
+        _floors = floors;
         _commands = commands;
         _hub = hub;
         _state = state;
@@ -67,9 +71,13 @@ public class SimulationWorker : BackgroundService
         var phase = _state.Phase;
 
         IReadOnlyList<DronePose> poses = Array.Empty<DronePose>();
-        _state.Mutate(w => poses = w.Drones.Select(ToPose).ToList());
+        _state.Mutate(w => poses = w.Drones.Where(d => d.Floor is null).Select(ToPose).ToList());
 
         var result = await _runner.StepAsync(dt, phase, poses, ct);
+        var floors = await _floors.StepAsync(dt, phase, result.Coverage, _runner.Paused && phase == Phase.Mapping, ct);
+        if (phase == Phase.PreMapping) _groundMapped = false;
+        if (result.MappingComplete) _groundMapped = true;
+
         if (_runner.Error is { } error && !_errorLogged)
         {
             _errorLogged = true;
@@ -78,7 +86,7 @@ public class SimulationWorker : BackgroundService
 
         _state.Mutate(w =>
         {
-            w.Coverage = result.Coverage;
+            w.Coverage = floors.Drones.Count == 0 ? result.Coverage : floors.Coverage;
             w.KnownCells.Clear();
             foreach (var c in result.KnownCells) w.KnownCells.Add(c);
 
@@ -98,14 +106,29 @@ public class SimulationWorker : BackgroundService
                 Id = r.Id, Kind = r.Kind, DroneId = r.DroneId, Points = r.Points.ToList()
             }));
 
-            foreach (var d in w.Drones)
+            // the other floors: their drones live in the same state, tagged with their floor
+            w.Drones.RemoveAll(d => d.Floor is not null && floors.Drones.All(f => f.Id != d.Id));
+            foreach (var f in floors.Drones)
+            {
+                var drone = w.Drones.FirstOrDefault(d => d.Id == f.Id);
+                if (drone is null) { drone = new Drone { Id = f.Id }; w.Drones.Add(drone); }
+                drone.Floor = f.Floor; drone.Mode = f.Mode;
+                drone.X = f.X; drone.Y = f.Y; drone.Z = f.Z; drone.Yaw = f.Yaw; drone.Led = f.Led;
+                drone.Battery = 0.95; drone.LinkOk = true;
+            }
+            w.Paused = _runner.Paused && phase == Phase.Mapping;
+            w.KnownByFloor.Clear();
+            foreach (var (n, cells) in floors.KnownByFloor) w.KnownByFloor[n] = cells;
+
+            foreach (var d in w.Drones.Where(d => d.Floor is null))
             {
                 if (result.Modes.TryGetValue(d.Id, out var mode) && d.Mode != DroneMode.Lost) d.Mode = mode;
                 if (result.Sensors.TryGetValue(d.Id, out var s)) { d.TempC = s.TempC; d.CoPpm = s.CoPpm; }
             }
         });
 
-        if (result.MappingComplete) _commands.CompleteMapping();
+        // MAPPING_COMPLETE once the ground floor and every other floor are explored
+        if (phase == Phase.Mapping && _groundMapped && floors.Done) { _groundMapped = false; _commands.CompleteMapping(); }
 
         foreach (var alert in result.Alerts)
             await _hub.Clients.All.SendAsync("Alert", alert, ct);

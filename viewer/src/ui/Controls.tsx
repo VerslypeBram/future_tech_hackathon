@@ -11,7 +11,7 @@ interface Btn {
   kind: 'primary' | 'fire' | 'alarm' | 'warn' | 'plain';
   cmd: () => Command | null;
   /** when the button can be pressed */
-  on: (phase: Phase, flying: boolean, fire: boolean) => boolean;
+  on: (phase: Phase, flying: boolean, fire: boolean, paused?: boolean) => boolean;
 }
 
 const BUTTONS: Btn[] = [
@@ -29,6 +29,8 @@ const BUTTONS: Btn[] = [
   },
   { label: 'Alarm', hint: 'Brandalarm: alle drones vertrekken', kind: 'alarm', cmd: () => ({ type: 'trigger_alarm' }), on: (p) => p !== 'ALARM' && p !== 'LANDING_ALL' },
   { label: 'Alle drones landen', hint: 'Noodlanding van elke vliegende drone', kind: 'warn', cmd: () => ({ type: 'land_all' }), on: (p, flying) => flying && p !== 'LANDING_ALL' },
+  { label: 'Terug naar dock', hint: 'Elke vliegende drone vliegt terug naar zijn dock en laadt op', kind: 'warn', cmd: () => ({ type: 'return_home' }), on: (p, flying, _f, paused) => flying && !paused && p !== 'LANDING_ALL' },
+  { label: 'Hervat', hint: 'De drones vertrekken opnieuw en gaan verder waar ze waren', kind: 'primary', cmd: () => ({ type: 'resume' }), on: (p, _fl, _f, paused) => !!paused && p === 'MAPPING' },
   { label: 'Reset', hint: 'Alles terug naar het begin, drones in hun dock', kind: 'plain', cmd: () => ({ type: 'reset' }), on: () => true },
 ];
 
@@ -39,12 +41,13 @@ export function Controls() {
   const phase = useSimStore((s) => s.state?.phase);
   const flying = useSimStore((s) => !!s.state?.drones.some((d) => !AIR.has(d.mode)));
   const fire = useSimStore((s) => !!s.state?.hazards.some((h) => h.type === 'fire'));
+  const paused = useSimStore((s) => !!s.state?.paused);
   const connected = useSimStore((s) => s.connection === 'connected' || s.connection === 'mock');
   if (!phase) return null;
   return (
     <div className="controls">
       {BUTTONS.map((b) => {
-        const enabled = connected && b.on(phase, flying, fire);
+        const enabled = connected && b.on(phase, flying, fire, paused);
         return (
           <button
             key={b.label}

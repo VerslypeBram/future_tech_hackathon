@@ -12,6 +12,8 @@
         "trigger_alarm",
         "ignite",
         "land_all",
+        "return_home",
+        "resume",
         "cut_link",
         "reset"
       ]

@@ -71,6 +71,8 @@ public enum CommandType
     [JsonStringEnumMemberName("trigger_alarm")] TriggerAlarm,
     [JsonStringEnumMemberName("ignite")] Ignite,
     [JsonStringEnumMemberName("land_all")] LandAll,
+    [JsonStringEnumMemberName("return_home")] ReturnHome,
+    [JsonStringEnumMemberName("resume")] Resume,
     [JsonStringEnumMemberName("cut_link")] CutLink,
     [JsonStringEnumMemberName("reset")] Reset
 }

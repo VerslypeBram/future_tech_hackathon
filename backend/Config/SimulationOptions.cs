@@ -8,4 +8,6 @@ public class SimulationOptions
     public int TickMs { get; set; } = 100;
     /// <summary>"explore" (default): drones map the floor from their Multi-ranger without knowing the plan (issue #69). "lanes": old fixed sweep lanes.</summary>
     public string MappingMode { get; set; } = "explore";
+    /// <summary>SQLite file (relative to the backend folder) that keeps the approved map.</summary>
+    public string DatabaseFile { get; set; } = "ignis.db";
 }

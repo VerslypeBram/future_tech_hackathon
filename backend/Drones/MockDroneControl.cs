@@ -28,7 +28,13 @@ public class MockDroneControl : BackgroundService, IDroneControl, IHeartbeatTarg
         public string Led = "#000000";
         public double Battery = 1.0;
         public DateTimeOffset LastHeartbeat;
+        /// <summary>Its wall dock: landing within reach of it puts the drone on the console, where it charges.</summary>
+        public double DockX, DockY, DockZ;
     }
+
+    /// <summary>Demo battery (like drones/sim): a full battery flies this long, and charges from empty to full on the dock this fast.</summary>
+    private const double FlightSeconds = 480.0, ChargeSeconds = 120.0;
+    private DateTimeOffset _lastStep;
 
     private readonly object _lock = new();
     private readonly Dictionary<string, Mock> _drones = new();
@@ -57,6 +63,7 @@ public class MockDroneControl : BackgroundService, IDroneControl, IHeartbeatTarg
             {
                 Id = id, X = x, Y = y, Z = z,
                 ToX = x, ToY = y, ToZ = z,
+                DockX = x, DockY = y, DockZ = z,
                 LastHeartbeat = _time.GetUtcNow()
             };
         }
@@ -161,6 +168,8 @@ public class MockDroneControl : BackgroundService, IDroneControl, IHeartbeatTarg
     public void Step()
     {
         var now = _time.GetUtcNow();
+        var dt = _lastStep == default ? 0 : Math.Clamp((now - _lastStep).TotalSeconds, 0, 0.5);
+        _lastStep = now;
         var telemetry = new List<TelemetryDto>();
 
         lock (_lock)
@@ -171,6 +180,10 @@ public class MockDroneControl : BackgroundService, IDroneControl, IHeartbeatTarg
                     StartLanding(m, Math.Max(1.0, m.Z / VerticalSpeed)); // link lost -> self-land
 
                 Advance(m, now);
+                // battery: drains while flying, charges while resting on its dock
+                if (m.Hl is HlState.TakingOff or HlState.Flying or HlState.Landing) m.Battery -= dt / FlightSeconds;
+                else if (OnDock(m)) m.Battery += dt / ChargeSeconds;
+                m.Battery = Math.Clamp(m.Battery, 0, 1);
                 telemetry.Add(ToTelemetry(m));
             }
         }
@@ -190,7 +203,9 @@ public class MockDroneControl : BackgroundService, IDroneControl, IHeartbeatTarg
     private void StartLanding(Mock m, double duration)
     {
         if (m.Hl is HlState.Idle or HlState.Landed) return;
-        Begin(m, m.X, m.Y, 0, m.Yaw, duration);
+        // over its dock: land on the wall console (and charge there), otherwise on the floor
+        var z = Math.Abs(m.X - m.DockX) + Math.Abs(m.Y - m.DockY) <= 0.3 && m.Z >= m.DockZ - 0.3 ? m.DockZ : 0;
+        Begin(m, m.X, m.Y, z, m.Yaw, duration);
         m.Hl = HlState.Landing;
     }
 
@@ -217,9 +232,12 @@ public class MockDroneControl : BackgroundService, IDroneControl, IHeartbeatTarg
         }
     }
 
+    private static bool OnDock(Mock m)
+        => Math.Abs(m.X - m.DockX) + Math.Abs(m.Y - m.DockY) <= 0.3 && Math.Abs(m.Z - m.DockZ) <= 0.05;
+
     private static void FinishLanding(Mock m)
     {
-        m.Z = 0;
+        if (!OnDock(m)) m.Z = 0;
         m.Hl = HlState.Landed;
     }
 

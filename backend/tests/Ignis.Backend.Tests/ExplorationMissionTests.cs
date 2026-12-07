@@ -128,6 +128,42 @@ public class ExplorationMissionTests
                 if (mission.Grid.Get(cx, cy) == Occupancy.Free) Assert.True(world.IsWalkable(cx, cy), $"({cx},{cy}) marked free");
     }
 
+    [Fact]
+    public async Task After_exploring_every_drone_flies_back_onto_its_dock()
+    {
+        var world = Building();
+        var fleet = new FakeFleet();
+        fleet.Add("cf1", 2.0, 3.0, 2.2);
+        fleet.Add("cf2", 3.0, 3.0, 2.2);
+        var mission = new ExplorationMission(world.Width, world.Height, world.CellSize, fleet,
+            new ExplorationOptions { SpeedMetersPerSecond = 2.0 });
+        mission.Start(fleet.Poses());
+
+        var sawReturning = false;
+        var t = 0.0;
+        while (t < 900 && !mission.AllDocked)
+        {
+            var poses = fleet.Poses();
+            foreach (var p in poses.Where(p => p.Airborne))
+                mission.Observe(p, RangerMapper.Simulate(world, p.X, p.Y, p.Z, p.Yaw));
+            await mission.TickAsync(poses);
+            sawReturning |= mission.ModeOf("cf1") == Models.Enums.DroneMode.Returning || mission.ModeOf("cf2") == Models.Enums.DroneMode.Returning;
+            fleet.Step(0.1);
+            t += 0.1;
+        }
+
+        Assert.True(mission.IsComplete, "exploration did not finish");
+        Assert.True(mission.AllDocked, $"drones not back on their docks after {t:0}s");
+        Assert.True(sawReturning, "the drones must show RETURNING on the way back");
+        var cf1 = fleet.Poses().Single(p => p.Id == "cf1");
+        var cf2 = fleet.Poses().Single(p => p.Id == "cf2");
+        Assert.InRange(Math.Abs(cf1.X - 2.0) + Math.Abs(cf1.Y - 3.0), 0, 0.5);
+        Assert.InRange(Math.Abs(cf2.X - 3.0) + Math.Abs(cf2.Y - 3.0), 0, 0.5);
+        Assert.Contains("land cf1", fleet.Log); // lands on its dock to charge
+        Assert.Equal(Models.Enums.DroneMode.Docked, mission.ModeOf("cf1"));
+        Assert.Equal(Models.Enums.DroneMode.Docked, mission.ModeOf("cf2"));
+    }
+
     private static MapDto FallbackMap()
     {
         using var stream = typeof(Program).Assembly.GetManifestResourceStream("Ignis.Backend.fallback-map.json")!;

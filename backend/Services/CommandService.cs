@@ -51,6 +51,12 @@ public class CommandService : ICommandService
             case CommandType.Ignite:
                 if (cmd.Cell is not { Length: 2 }) return null;
                 _runner.Ignite(cmd.Cell[0], cmd.Cell[1]); // lands in the world on the next tick
+                // the building's fire detection raises the alarm by itself once the map is approved (no button needed)
+                if (_state.Phase == Phase.ReadyForEmergency && PhaseMachine.TryTransition(_state.Phase, PhaseEvent.TriggerAlarm, out var next))
+                {
+                    _state.SetPhase(next);
+                    return new AlertDto(AlertLevel.Critical, $"Brand gedetecteerd op [{cmd.Cell[0]},{cmd.Cell[1]}]: brandalarm!");
+                }
                 return new AlertDto(AlertLevel.Warning, $"Brand gestart op [{cmd.Cell[0]},{cmd.Cell[1]}]");
 
             case CommandType.LandAll:
@@ -58,6 +64,23 @@ public class CommandService : ICommandService
                 foreach (var info in _registry.GetAll())
                     _ = _drones.LandAsync(info.Id);
                 return new AlertDto(AlertLevel.Critical, "Alle drones landen");
+
+            case CommandType.ReturnHome:
+                // every drone flies back to its own dock, lands and charges. During MAPPING it is a pause ("resume" goes on
+                // where they stopped); otherwise every task stops (LANDING_ALL) until reset.
+                if (_state.Phase == Phase.Mapping)
+                {
+                    _runner.ReturnHome();
+                    return new AlertDto(AlertLevel.Warning, "Mapping gepauzeerd: alle drones terug naar hun dock");
+                }
+                Transition(PhaseEvent.LandAll, null);
+                _runner.ReturnHome();
+                return new AlertDto(AlertLevel.Warning, "Alle drones terug naar hun dock");
+
+            case CommandType.Resume:
+                if (_state.Phase != Phase.Mapping || !_runner.Paused) return new AlertDto(AlertLevel.Warning, "Niets om te hervatten");
+                _runner.Resume();
+                return new AlertDto(AlertLevel.Info, "Mapping hervat: de drones gaan verder waar ze waren");
 
             case CommandType.CutLink:
                 if (cmd.DroneId is null) return null;
