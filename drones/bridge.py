@@ -90,8 +90,10 @@ class CommandRejected(Exception):
 
 
 class DroneBridge:
-    def __init__(self, url, swarm: Swarm, geofence: Geofence, grid: Grid):
+    def __init__(self, url, swarm: Swarm, geofence: Geofence, grid: Grid, time_scale=1):
         self.url = url
+        # demo fast-forward: physics steps per telemetry tick (1 = real time, 3 = the sim runs 3x faster)
+        self.time_scale = max(1, int(time_scale))
         self.swarm = swarm
         self.geofence = geofence
         self.ws = {d.id: None for d in swarm}  # drone id -> its own socket (None while disconnected)
@@ -152,7 +154,8 @@ class DroneBridge:
         dt = 1.0 / TELEMETRY_HZ
         next_tick = loop.time()
         while True:
-            self.swarm.step(dt)
+            for _ in range(self.time_scale):
+                self.swarm.step(dt)
             self._watchdog(loop.time())
             for drone in self.swarm:
                 ws = self.ws[drone.id]

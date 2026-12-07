@@ -411,6 +411,16 @@ export function Building({ map, wallOpacity, showLabels, showGround = true, know
   // upper floors list their stairwells as exits: they lead down to the real exits
   const exitLabel = (map.floor ?? 0) === 0 ? 'EXIT' : 'TRAP';
   const seen = (cells: [number, number][]) => !known || cells.some(([x, y]) => known.has(y * map.width + x));
+  // a stair appears once the drones have scanned any cell along it
+  const stairSeen = (st: Stair) => {
+    if (!known) return true;
+    for (let i = 0; i <= 20; i++) {
+      const x = st.from[0] + ((st.to[0] - st.from[0]) * i) / 20;
+      const y = st.from[1] + ((st.to[1] - st.from[1]) * i) / 20;
+      if (known.has(Math.floor(y / map.cellSize) * map.width + Math.floor(x / map.cellSize))) return true;
+    }
+    return false;
+  };
 
   if (known) {
     return (
@@ -418,6 +428,9 @@ export function Building({ map, wallOpacity, showLabels, showGround = true, know
         <ScanTiles map={map} known={known} />
         <ScanWalls pieces={geo.wallPieces} map={map} known={known} opacity={wallOpacity} />
         <Doors boxes={geo.doors} known={known} opacity={wallOpacity} />
+        {(map.stairs ?? []).filter(stairSeen).map((st) => (
+          <StairMesh key={st.id} s={st} />
+        ))}
         {map.exits.filter((e) => seen([e])).map(([cx, cy], i) => {
           const [x, y] = cellCenter(map, cx, cy);
           return (

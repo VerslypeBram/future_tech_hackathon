@@ -13,6 +13,11 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- SQLite: the approved map survives a restart (Data/MapStore.cs) -->
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.0" />
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- Fallback map, compiled into the dll (used when shared/map.json is missing) -->
     <None Remove="Data\fallback-map.json" />
     <EmbeddedResource Include="Data\fallback-map.json" LogicalName="Ignis.Backend.fallback-map.json" />

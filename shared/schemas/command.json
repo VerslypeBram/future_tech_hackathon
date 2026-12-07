@@ -13,6 +13,9 @@
         "ignite",
         "extinguish",
         "land_all",
+        "return_home",
+        "resume",
+        "clear_map",
         "cut_link",
         "reset",
         "inject_fault"

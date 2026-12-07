@@ -1,11 +1,12 @@
+using Ignis.Backend.DTOs;
 using Ignis.Backend.Models.Entities;
 using Ignis.Backend.Models.Enums;
 
 namespace Ignis.Backend.Simulation;
 
 /// <summary>A drone as the detection logic sees it. Airborne = flying (not docked/landed).</summary>
-/// <summary>Yaw in degrees (0 = +x axis, counter-clockwise), as in telemetry.</summary>
-public record DronePose(string Id, double X, double Y, double Z, bool Airborne, double Yaw = 0, double Battery = 1.0, bool Lost = false);
+/// <summary>Yaw in degrees (0 = +x axis, counter-clockwise), as in telemetry. Ranger = latest Multi-ranger reading (null = none yet).</summary>
+public record DronePose(string Id, double X, double Y, double Z, bool Airborne, double Yaw = 0, double Battery = 1.0, bool Lost = false, RangerDto? Ranger = null);
 
 /// <summary>What became known to the firefighters during this tick.</summary>
 public record DetectionResult(

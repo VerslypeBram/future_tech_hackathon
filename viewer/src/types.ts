@@ -121,6 +121,8 @@ export interface SimState {
   knownCells: number[];
   /** optional (mock): scanned cells of the other floors, keyed by floor number */
   knownByFloor?: Record<string, number[]>;
+  /** live: the drones were sent home during mapping ("terug naar dock") and wait for `resume` */
+  paused?: boolean;
   /** optional (mock): ids of the fire/smoke detectors that went off (see detectorsOf in building.ts) */
   detectorsTripped?: string[];
   drones: Drone[];
@@ -136,7 +138,7 @@ export interface Alert {
 }
 
 export interface Command {
-  type: 'start_mapping' | 'approve_map' | 'trigger_alarm' | 'ignite' | 'extinguish' | 'land_all' | 'cut_link' | 'reset';
+  type: 'start_mapping' | 'approve_map' | 'trigger_alarm' | 'ignite' | 'extinguish' | 'land_all' | 'return_home' | 'resume' | 'clear_map' | 'cut_link' | 'reset';
   cell?: GridPos;
   droneId?: string;
 }

@@ -51,6 +51,7 @@ public class DroneRegistry : IDroneRegistry
             d.Yaw = t.Yaw;
             d.Battery = t.Battery;
             d.Led = t.Led;
+            d.Ranger = t.Ranger;
             if (cut) return; // sweep owns linkOk / LOST for a cut drone
             d.LinkOk = true;
             d.Mode = MapMode(d.Mode, t.HlState);

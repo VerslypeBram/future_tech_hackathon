@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using Ignis.Backend.Models.Enums;
 
 namespace Ignis.Backend.DTOs;
@@ -11,7 +12,11 @@ public record StateDto(
     IReadOnlyList<DroneStateDto> Drones,
     IReadOnlyList<HazardDto> Hazards,
     IReadOnlyList<PersonDto> Persons,
-    IReadOnlyList<RouteDto> Routes);
+    IReadOnlyList<RouteDto> Routes,
+    /// <summary>Scanned cells of the other floors, keyed by floor number (only when there are other floors).</summary>
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyDictionary<string, int[]>? KnownByFloor = null,
+    /// <summary>True while the drones were sent home ("terug naar dock") during mapping and wait for "resume".</summary>
+    bool Paused = false);
 
 public record DroneStateDto(
     string Id,
@@ -23,7 +28,9 @@ public record DroneStateDto(
     double Battery,
     string Led,
     bool LinkOk,
-    SensorsDto Sensors);
+    SensorsDto Sensors,
+    /// <summary>Only for drones on another floor than the live map.</summary>
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? Floor = null);
 
 public record SensorsDto(double TempC, double CoPpm);
 

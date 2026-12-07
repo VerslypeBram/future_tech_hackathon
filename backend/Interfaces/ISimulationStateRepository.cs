@@ -29,4 +29,6 @@ public class WorldState
     public List<Hazard> Hazards { get; } = new();
     public List<Person> Persons { get; } = new();
     public List<RoutePath> Routes { get; } = new();
+    public Dictionary<int, int[]> KnownByFloor { get; } = new();
+    public bool Paused { get; set; }
 }

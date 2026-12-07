@@ -181,4 +181,39 @@ public class FireDoorBeaconMissionTests
 
         Assert.Empty(fleet.Log);
     }
+
+    [Fact]
+    public async Task Two_burning_rooms_each_get_a_drone_before_a_room_gets_a_second_one()
+    {
+        var (world, map) = Building();
+        Fire(world, 4, 5);   // room A
+        Fire(world, 18, 5);  // room B
+        var fleet = Fleet(("cf1", 6, 1), ("cf2", 6, 5));
+        var mission = new FireDoorBeaconMission(world, map, fleet);
+
+        await RunAsync(mission, fleet, 20);
+
+        Assert.Equal(new[] { "roomA", "roomB" }, mission.BurningRooms);
+        var rooms = new[] { mission.SlotOf("cf1")!.RoomId, mission.SlotOf("cf2")!.RoomId }.OrderBy(r => r).ToArray();
+        Assert.Equal(new[] { "roomA", "roomB" }, rooms);
+    }
+
+    [Fact]
+    public async Task A_fire_found_later_in_another_room_pulls_a_drone_over_from_the_first_room()
+    {
+        var (world, map) = Building();
+        Fire(world, 18, 5); // room B first: both drones take its two doors
+        var fleet = Fleet(("cf1", 6, 1), ("cf2", 6, 5));
+        var mission = new FireDoorBeaconMission(world, map, fleet);
+        await RunAsync(mission, fleet, 10);
+        Assert.Equal("roomB", mission.SlotOf("cf1")!.RoomId);
+        Assert.Equal("roomB", mission.SlotOf("cf2")!.RoomId);
+
+        Fire(world, 4, 5);  // then room A
+        await RunAsync(mission, fleet, 15);
+
+        var rooms = new[] { mission.SlotOf("cf1")!.RoomId, mission.SlotOf("cf2")!.RoomId }.OrderBy(r => r).ToArray();
+        Assert.Equal(new[] { "roomA", "roomB" }, rooms);
+        Assert.True(mission.IsShining("cf1") && mission.IsShining("cf2"));
+    }
 }

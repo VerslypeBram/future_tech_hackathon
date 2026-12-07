@@ -1,3 +1,4 @@
+using Ignis.Backend.DTOs;
 using Ignis.Backend.Models.Enums;
 
 namespace Ignis.Backend.Models.Entities;
@@ -15,4 +16,8 @@ public class Drone
     public bool LinkOk { get; set; } = true;
     public double TempC { get; set; } = 21.0;
     public double CoPpm { get; set; }
+    /// <summary>Set for drones on another floor than the live (ground) map; null = ground floor.</summary>
+    public int? Floor { get; set; }
+    /// <summary>Latest Multi-ranger reading from telemetry (used by exploration mapping, issue #69).</summary>
+    public RangerDto? Ranger { get; set; }
 }
