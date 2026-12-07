@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/models.dart';
+import '../state/connection.dart';
 import '../state/jury.dart';
 import '../state/providers.dart';
 import '../state/selection.dart';
@@ -115,6 +116,7 @@ class _FloorplanViewState extends ConsumerState<FloorplanView>
     final selected = ref.watch(selectedTargetProvider);
     final flash = ref.watch(routeFlashProvider);
     final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    final outdated = ref.watch(dataOutdatedProvider);
 
     return switch (map) {
       AsyncData(:final value) => LayoutBuilder(
@@ -138,6 +140,7 @@ class _FloorplanViewState extends ConsumerState<FloorplanView>
                   phase: reduceMotion ? null : _loop.value,
                   ripple: _ripple.isAnimating && _rippleCell != null ? IgniteRipple(_rippleCell!, _ripple.value) : null,
                   reduceMotion: reduceMotion,
+                  droneOpacity: outdated ? 0.35 : 1,
                 ),
               ),
             ),

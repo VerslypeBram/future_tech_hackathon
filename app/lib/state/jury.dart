@@ -55,13 +55,17 @@ bool canIgniteCell(MapData map, int cx, int cy) {
   return v == CellType.floor || v == CellType.door || v == CellType.exit;
 }
 
-/// Sends [cmd]; a failed send (no connection) goes to the alert log. Feedback
-/// on success or refusal comes back from the backend as an `Alert`.
-Future<void> sendCommand(WidgetRef ref, Command cmd) async {
+/// Sends [cmd]; true when it went out. A failed send (no connection) goes to
+/// the alert log and is never retried or queued: the operator must see that
+/// it did not happen. Feedback on success or refusal comes back from the
+/// backend as an `Alert`.
+Future<bool> sendCommand(WidgetRef ref, Command cmd) async {
   try {
     await ref.read(dataSourceProvider).send(cmd);
+    return true;
   } catch (_) {
     ref.read(alertLogProvider.notifier).push(const Alert(level: 'warning', text: 'Niet verzonden: geen verbinding'));
+    return false;
   }
 }
 
@@ -72,16 +76,18 @@ Future<void> tapMapCell(WidgetRef ref, List<int> cell) async {
   final map = ref.read(mapProvider).value;
   final phase = ref.read(stateProvider).value?.phase;
   if (map == null || !ignitePhases.contains(phase) || !canIgniteCell(map, cell[0], cell[1])) return;
-  ref.read(ignitePingProvider.notifier).ping(cell);
-  await sendCommand(ref, Command('ignite', cell: cell));
+  if (await sendCommand(ref, Command('ignite', cell: cell))) {
+    ref.read(ignitePingProvider.notifier).ping(cell);
+  }
 }
 
 /// Back to the start: the backend resets, and the local log and selection go
 /// with it.
 Future<void> resetScenario(WidgetRef ref) async {
+  // Nothing is cleared locally when the reset did not reach the backend.
+  if (!await sendCommand(ref, const Command('reset'))) return;
   ref.read(igniteModeProvider.notifier).set(false);
   ref.read(selectedTargetProvider.notifier).clear();
-  await sendCommand(ref, const Command('reset'));
   ref.read(alertLogProvider.notifier).clear();
 }
 

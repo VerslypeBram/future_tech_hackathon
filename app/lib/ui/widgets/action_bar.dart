@@ -21,7 +21,11 @@ class StandbyActionBar extends StatefulWidget {
   final StateData? state;
   final void Function(Command) onCommand;
 
-  const StandbyActionBar({super.key, required this.phase, this.coverage = 0, this.state, required this.onCommand});
+  /// False while there is no connection: the step and alarm buttons are
+  /// disabled (commands are never queued).
+  final bool enabled;
+
+  const StandbyActionBar({super.key, required this.phase, this.coverage = 0, this.state, this.enabled = true, required this.onCommand});
 
   /// A sent command stays "busy" until the phase changes, at most this long.
   static const busyTimeout = Duration(seconds: 3);
@@ -63,7 +67,7 @@ class _StandbyActionBarState extends State<StandbyActionBar> {
   /// The callback for [type], or null (disabled) in the wrong phase or
   /// while another command is pending.
   VoidCallback? _action(String type) =>
-      _pending == null && widget.phase == commandPhase[type] ? () => _run(type) : null;
+      widget.enabled && _pending == null && widget.phase == commandPhase[type] ? () => _run(type) : null;
 
   @override
   Widget build(BuildContext context) {

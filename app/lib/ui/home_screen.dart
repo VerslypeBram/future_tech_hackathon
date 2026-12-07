@@ -8,6 +8,7 @@ import 'package:pointer_interceptor/pointer_interceptor.dart';
 import '../data/data_source.dart';
 import '../data/mock_source.dart';
 import '../models/models.dart';
+import '../state/connection.dart';
 import '../state/providers.dart';
 import '../state/alert_effects.dart';
 import '../state/jury.dart';
@@ -20,6 +21,7 @@ import 'theme/theme.dart';
 import 'viewer3d/viewer3d.dart';
 import 'widgets/action_bar.dart';
 import 'widgets/alerts.dart';
+import 'widgets/connection_banner.dart';
 import 'widgets/drone_card.dart';
 import 'widgets/effects.dart';
 import 'widgets/ds_widgets.dart';
@@ -109,6 +111,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   Widget build(BuildContext context) {
     ref.watch(alertEffectsProvider); // sound, flash, toasts for new alerts
     final status = ref.watch(connectionStatusProvider).value;
+    final online = ref.watch(commandsEnabledProvider);
     final state = ref.watch(stateProvider).value;
     final map = ref.watch(mapProvider).value;
     final emergency = state != null && !_standbyPhases.contains(state.phase);
@@ -124,7 +127,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     if (emergency && !_wasEmergency) _tab = _Tab.map; // alarm → show the map
     _wasEmergency = emergency;
     final tab = _fullscreen ? _Tab.map : _tab;
-    final igniteAvailable = state != null && ignitePhases.contains(state.phase);
+    final igniteAvailable = online && state != null && ignitePhases.contains(state.phase);
     final igniteOn = ref.watch(igniteModeProvider) && igniteAvailable;
 
     // Log badge: entries newer than the last ones that were on screen.
@@ -267,13 +270,14 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                           ),
                         ),
             ),
+            ConnectionBanner(padding: emergency || !standby ? AppSpace.xl : pad),
             CriticalBanner(padding: emergency || !standby ? AppSpace.xl : pad),
             Expanded(child: body),
             AnimatedSize(
               duration: AppMotion.modeSwitch,
               curve: Curves.easeInOutCubic,
               child: standby
-                  ? StandbyActionBar(phase: state?.phase, coverage: state?.coverage ?? 0, state: state, onCommand: _send)
+                  ? StandbyActionBar(phase: state?.phase, coverage: state?.coverage ?? 0, state: state, enabled: online, onCommand: _send)
                   : emergency
                       ? _EmergencyBar(
                           state: state,
@@ -462,6 +466,7 @@ class _DroneList extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final map = ref.watch(mapProvider).value;
+    final online = ref.watch(commandsEnabledProvider);
     if (drones.isEmpty) {
       return Padding(padding: padding, child: Text('Geen drones', style: AppText.body));
     }
@@ -471,7 +476,7 @@ class _DroneList extends ConsumerWidget {
       separatorBuilder: (_, _) => const SizedBox(height: AppSpace.md),
       itemBuilder: (_, i) => DroneCard(
         drone: drones[i],
-        trailing: CutLinkMenu(drones[i]),
+        trailing: CutLinkMenu(drones[i], enabled: online),
         roomName: map != null && drones[i].mode == 'GUIDING_FIREFIGHTERS' ? doorRoomName(drones[i], map) : null,
       ),
     );

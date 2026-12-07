@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:pointer_interceptor/pointer_interceptor.dart';
 
 import '../../models/models.dart';
+import '../../state/connection.dart';
 import '../../state/jury.dart';
 import '../labels.dart';
 import '../theme/theme.dart';
@@ -25,7 +26,7 @@ class LandAllButton extends ConsumerWidget {
       compact: compact,
       showHint: showHint,
       busy: state?.phase == 'LANDING_ALL' && state!.drones.any(isFlying),
-      onConfirmed: canLandAll(state) ? () => sendCommand(ref, const Command('land_all')) : null,
+      onConfirmed: canLandAll(state) && ref.watch(commandsEnabledProvider) ? () => sendCommand(ref, const Command('land_all')) : null,
     );
   }
 }
@@ -37,7 +38,10 @@ class CutLinkMenu extends ConsumerWidget {
 
   final Drone drone;
 
-  const CutLinkMenu(this.drone, {super.key});
+  /// False while there is no connection to send the command over.
+  final bool enabled;
+
+  const CutLinkMenu(this.drone, {super.key, this.enabled = true});
 
   /// Only a connected, flying drone has a link worth cutting.
   static bool canCut(Drone d) => d.linkOk && isFlying(d);
@@ -59,7 +63,7 @@ class CutLinkMenu extends ConsumerWidget {
       itemBuilder: (_) => [
         PopupMenuItem(
           value: _cut,
-          enabled: canCut(drone),
+          enabled: canCut(drone) && enabled,
           padding: EdgeInsets.zero,
           // The menu opens over the 3D view (iframe on web).
           child: PointerInterceptor(
@@ -70,7 +74,7 @@ class CutLinkMenu extends ConsumerWidget {
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Icon(Icons.wifi_off, size: 20, color: canCut(drone) ? AppColors.critical : AppColors.inkTertiary),
+                  Icon(Icons.wifi_off, size: 20, color: canCut(drone) && enabled ? AppColors.critical : AppColors.inkTertiary),
                   const SizedBox(width: AppSpace.sm),
                   const Flexible(child: Text('Verbinding verbreken', maxLines: 1, overflow: TextOverflow.ellipsis)),
                 ],

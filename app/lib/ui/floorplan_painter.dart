@@ -85,6 +85,10 @@ class FloorplanPainter extends CustomPainter {
   /// Reduced motion: one static ring instead of two growing ones.
   final bool reduceMotion;
 
+  /// 1 normally; lower while the data is out of date (drone dots fade, the
+  /// map stays).
+  final double droneOpacity;
+
   FloorplanPainter({
     required this.map,
     required this.state,
@@ -95,6 +99,7 @@ class FloorplanPainter extends CustomPainter {
     this.phase,
     this.ripple,
     this.reduceMotion = false,
+    this.droneOpacity = 1,
   });
 
   /// Escort = blue (`info`), firefighter = orange (`primary`) (§2.3).
@@ -189,9 +194,11 @@ class FloorplanPainter extends CustomPainter {
       }
     }
 
+    if (droneOpacity < 1) canvas.saveLayer(null, Paint()..color = Color.fromRGBO(0, 0, 0, droneOpacity));
     for (final d in drones) {
       _drawDrone(canvas, d);
     }
+    if (droneOpacity < 1) canvas.restore();
 
     final sel = s?.persons.where((p) => p.discovered && p.id == selectedId).firstOrNull;
     if (sel != null) {
@@ -344,6 +351,7 @@ class FloorplanPainter extends CustomPainter {
       old.emergency != emergency ||
       old.selectedId != selectedId ||
       old.flashDroneId != flashDroneId ||
+      old.droneOpacity != droneOpacity ||
       old.phase != phase;
 }
 

@@ -71,6 +71,16 @@ class FreshnessNotifier extends Notifier<DataFreshness> {
 
 final freshnessProvider = NotifierProvider<FreshnessNotifier, DataFreshness>(FreshnessNotifier.new);
 
+/// The drone positions on screen are out of date: no `State` for more than a
+/// second, or the connection is down after data had arrived. The map stays
+/// visible; the drone dots fade.
+final dataOutdatedProvider = Provider<bool>((ref) {
+  if (ref.watch(freshnessProvider).stale) return true;
+  final hadState = ref.watch(stateProvider).value != null;
+  final status = ref.watch(connectionStatusProvider).value;
+  return hadState && status != null && !isOnline(status);
+});
+
 /// True when the tablet can reach the backend (or runs the mock): commands
 /// are only offered then.
 bool isOnline(ConnectionStatus? s) => s == ConnectionStatus.connected || s == ConnectionStatus.mock;

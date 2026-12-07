@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../data/data_source.dart';
 import '../data/signalr_source.dart';
 import '../state/alert_effects.dart';
+import '../state/connection.dart';
 import '../state/providers.dart';
 import 'theme/theme.dart';
 
@@ -58,6 +60,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     children: [
                       Text('VERBINDING', style: AppText.overline),
                       const SizedBox(height: AppSpace.sm),
+                      _ConnectionStatusRow(settings: ref.watch(settingsProvider)),
+                      const SizedBox(height: AppSpace.md),
                       SwitchListTile(
                         contentPadding: EdgeInsets.zero,
                         title: Text('Mock mode', style: AppText.title),
@@ -82,6 +86,14 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                         'Hub: ${SignalRDataSource.hubUrl(_host.text)}',
                         style: AppText.label.copyWith(color: AppColors.inkTertiary),
                       ),
+                      if (_mock)
+                        SwitchListTile(
+                          contentPadding: EdgeInsets.zero,
+                          title: Text('Mock-stream pauzeren', style: AppText.title),
+                          subtitle: Text('Test: stopt de data, de "data verouderd"-balk verschijnt', style: AppText.body),
+                          value: ref.watch(mockPausedProvider),
+                          onChanged: ref.read(settingsProvider).mock ? ref.read(mockPausedProvider.notifier).set : null,
+                        ),
                       const SizedBox(height: AppSpace.xl),
                       Text('MELDINGEN', style: AppText.overline),
                       const SizedBox(height: AppSpace.sm),
@@ -109,6 +121,58 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           ),
         ],
       ),
+    );
+  }
+}
+
+/// Status of the running data source, the host it talks to and a retry
+/// button (real backend only).
+class _ConnectionStatusRow extends ConsumerWidget {
+  final Settings settings;
+
+  const _ConnectionStatusRow({required this.settings});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final status = ref.watch(connectionStatusProvider).value;
+    final age = ref.watch(freshnessProvider);
+    final (label, color, icon) = switch (status) {
+      ConnectionStatus.mock => ('Mock-data', AppColors.info, Icons.science_outlined),
+      ConnectionStatus.connected => ('Verbonden', AppColors.success, Icons.wifi),
+      ConnectionStatus.connecting => ('Verbinden…', AppColors.warning, Icons.sync),
+      ConnectionStatus.disconnected => ('Geen verbinding', AppColors.critical, Icons.wifi_off),
+      null => ('Onbekend', AppColors.inkTertiary, Icons.help_outline),
+    };
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Icon(icon, color: color),
+            const SizedBox(width: AppSpace.sm),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(label, key: const ValueKey('connection-status'), style: AppText.title.copyWith(color: color)),
+                  Text(
+                    settings.mock
+                        ? 'Lokale testdata'
+                        : '${settings.host}${age.stale ? ' · data verouderd (${age.ageSeconds} s)' : ''}',
+                    style: AppText.label.copyWith(color: AppColors.inkTertiary),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: AppSpace.sm),
+        OutlinedButton.icon(
+          onPressed: settings.mock ? null : ref.read(dataSourceProvider).retryNow,
+          icon: const Icon(Icons.refresh),
+          label: const Text('Nu opnieuw verbinden'),
+        ),
+      ],
     );
   }
 }
