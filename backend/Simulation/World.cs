@@ -58,6 +58,59 @@ public class World
 
     public (int Cx, int Cy) CellOf(double x, double y) => ((int)Math.Floor(x / CellSize), (int)Math.Floor(y / CellSize));
 
+    // --- Line of sight ----------------------------------------------------
+
+    /// <summary>
+    /// Grid raycast between two points in meters (floor plane). Walls block; floor, doors, windows and exits
+    /// are see-through. The start cell must not be a wall. A ray that touches a wall corner is blocked.
+    /// </summary>
+    public bool HasLineOfSight(double x0, double y0, double x1, double y1)
+    {
+        var (sx, sy) = CellOf(x0, y0);
+        var (ex, ey) = CellOf(x1, y1);
+        if (!InBounds(sx, sy) || !InBounds(ex, ey)) return false;
+        if (CellAt(sx, sy) == CellType.Wall) return false;
+
+        // work in grid units
+        double ax = x0 / CellSize, ay = y0 / CellSize;
+        double dx = x1 / CellSize - ax, dy = y1 / CellSize - ay;
+        int cx = sx, cy = sy;
+        int stepX = Math.Sign(dx), stepY = Math.Sign(dy);
+        var tDeltaX = dx != 0 ? Math.Abs(1.0 / dx) : double.PositiveInfinity;
+        var tDeltaY = dy != 0 ? Math.Abs(1.0 / dy) : double.PositiveInfinity;
+        var tMaxX = dx > 0 ? (cx + 1 - ax) / dx : dx < 0 ? (ax - cx) / -dx : double.PositiveInfinity;
+        var tMaxY = dy > 0 ? (cy + 1 - ay) / dy : dy < 0 ? (ay - cy) / -dy : double.PositiveInfinity;
+
+        for (var guard = Width + Height + 4; guard > 0 && (cx != ex || cy != ey); guard--)
+        {
+            const double eps = 1e-12;
+            if (Math.Abs(tMaxX - tMaxY) < eps)
+            {
+                // passes exactly through a corner: blocked if either side cell is a wall
+                if (IsWall(cx + stepX, cy) || IsWall(cx, cy + stepY)) return false;
+                cx += stepX; cy += stepY;
+                tMaxX += tDeltaX; tMaxY += tDeltaY;
+            }
+            else if (tMaxX < tMaxY)
+            {
+                cx += stepX;
+                tMaxX += tDeltaX;
+            }
+            else
+            {
+                cy += stepY;
+                tMaxY += tDeltaY;
+            }
+
+            if (cx == ex && cy == ey) return true;
+            if (IsWall(cx, cy)) return false;
+        }
+
+        return cx == ex && cy == ey;
+    }
+
+    private bool IsWall(int cx, int cy) => !InBounds(cx, cy) || CellAt(cx, cy) == CellType.Wall;
+
     // --- Hazards ---------------------------------------------------------
 
     /// <summary>Intensity 0..1 of one hazard type in a cell (0 = none, also out of bounds).</summary>
