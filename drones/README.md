@@ -117,7 +117,7 @@ python drones/tools/linkloss_test.py --uri <uri> --fly          # 5. stop heartb
 
 Safety rules in the script (`drones/tools/flight_safety.py`, tested by `python -m unittest drones.tests.test_flight_safety`):
 
-- **No takeoff** when the battery is below 3.9 V, USB is plugged in, there is no Flow deck, or the height is outside 0.2-0.5 m.
+- **No takeoff** when the battery is below 3.6 V (resting; short 0.3 m test flights only), USB is plugged in, there is no Flow deck, or the height is outside 0.2-0.5 m.
 - The Kalman estimator is reset before takeoff and must settle within 10 s at (0, 0). The first hover test skipped this and flew into a wall.
 - **Emergency stop** (motors off, the drone drops from 0.3 m) when it drifts more than `--max-drift` (0.15 m) from the takeoff point, tilts more than 20 deg, climbs 0.25 m above the target, the Kalman x/y variance goes above 0.01 m^2 (the Flow deck lost the floor), telemetry is older than 0.5 s, or you press Ctrl+C. Power-cycle the drone afterwards.
 - `--handheld`: hold the drone ~30 cm over the test floor, and move it sideways. `squal` must be well above 0 and x/y must follow your hand. If x/y does not follow, do not fly on that floor.

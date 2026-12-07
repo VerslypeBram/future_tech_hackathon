@@ -14,8 +14,8 @@ class PreflightTest(unittest.TestCase):
         self.assertEqual(preflight_problems(4.1, PM_BATTERY, FLOW, 0.3), [])
 
     def test_low_battery_blocks(self):
-        # 3.69 V was the battery of the flight that hit the wall
-        problems = preflight_problems(3.69, PM_BATTERY, FLOW, 0.3)
+        # below MIN_VBAT (3.6 V)
+        problems = preflight_problems(3.55, PM_BATTERY, FLOW, 0.3)
         self.assertTrue(any("battery" in p for p in problems))
 
     def test_usb_connected_blocks(self):

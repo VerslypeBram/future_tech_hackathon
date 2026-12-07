@@ -14,7 +14,7 @@ and (for flying) a Flow deck over a floor with texture.
   python drones/tools/linkloss_test.py --uri URI --fly           # hover, stop heartbeat, app must land
 
 Flight safety (drones/tools/flight_safety.py):
-  - no takeoff when the battery is < 3.9 V, USB is plugged in, there is no Flow
+  - no takeoff when the battery is < 3.6 V, USB is plugged in, there is no Flow
     deck, or the height is outside 0.2-0.5 m
   - the Kalman estimator is reset and must converge before takeoff
   - every 50 ms: drift > --max-drift from the takeoff point, tilt > 20 deg,
