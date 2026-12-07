@@ -213,8 +213,15 @@ public class World : IGrid
     public void SetIntensity(HazardType type, int cx, int cy, double intensity)
     {
         if (!IsOpen(cx, cy)) return;
-        _intensity[type][Index(cx, cy)] = Math.Clamp(intensity, 0, 1);
+        var value = Math.Clamp(intensity, 0, 1);
+        var i = Index(cx, cy);
+        if (_intensity[type][i] == value) return;
+        _intensity[type][i] = value;
+        HazardVersion++;
     }
+
+    /// <summary>Goes up every time any hazard changes (lets routing recompute only when needed).</summary>
+    public long HazardVersion { get; private set; }
 
     /// <summary>Add to the intensity (clamped to 0..1).</summary>
     public void AddIntensity(HazardType type, int cx, int cy, double delta)
@@ -246,6 +253,7 @@ public class World : IGrid
             Array.Clear(_intensity[type]);
             Array.Clear(_discovered[type]);
         }
+        HazardVersion++;
     }
 
     // --- Contract --------------------------------------------------------
