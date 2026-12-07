@@ -27,8 +27,10 @@ builder.Services.AddSingleton<ScenarioRunner>(sp =>
 // the other floors (shared/floors/*.json), each with its own simulated drones
 builder.Services.AddSingleton<FloorScanService>(sp =>
 {
-    var mapFile = Path.GetFullPath(Path.Combine(sp.GetRequiredService<IWebHostEnvironment>().ContentRootPath,
-        sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<SimulationOptions>>().Value.MapFile));
+    var sim = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<SimulationOptions>>().Value;
+    var ground = sp.GetRequiredService<IBuildingRepository>().Get();
+    if (!sim.SimulateOtherFloors) return new FloorScanService(ground, Array.Empty<(int, Ignis.Backend.DTOs.MapDto)>()); // ground floor only
+    var mapFile = Path.GetFullPath(Path.Combine(sp.GetRequiredService<IWebHostEnvironment>().ContentRootPath, sim.MapFile));
     return FloorScanService.Load(mapFile, sp.GetRequiredService<IBuildingRepository>().Get(), sp.GetRequiredService<ILogger<FloorScanService>>());
 });
 // database (SQLite): the approved map survives a restart

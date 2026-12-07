@@ -10,4 +10,6 @@ public class SimulationOptions
     public string MappingMode { get; set; } = "explore";
     /// <summary>SQLite file (relative to the backend folder) that keeps the approved map.</summary>
     public string DatabaseFile { get; set; } = "ignis.db";
+    /// <summary>Simulate drones on the other floors (shared/floors). false = only the ground floor (e.g. for the demo).</summary>
+    public bool SimulateOtherFloors { get; set; } = true;
 }
