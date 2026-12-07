@@ -10,7 +10,7 @@ the motors when it drifts, tilts or climbs while it should hover.
 import math
 from dataclasses import dataclass
 
-MIN_VBAT = 3.9  # V, resting. A full 1S LiPo is ~4.2 V, the drone shuts down at ~3.0 V.
+MIN_VBAT = 3.6  # V, resting. Full 1S LiPo ~4.2 V; sags ~0.4 V under load; shutdown ~3.0 V.
 MIN_HEIGHT = 0.2  # m, the Flow deck is unreliable lower than this
 MAX_HEIGHT = 0.5  # m, test flights stay low so an emergency stop is a harmless drop
 
