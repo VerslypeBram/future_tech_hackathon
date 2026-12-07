@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/models.dart';
+import '../state/jury.dart';
 import '../state/providers.dart';
 import '../state/selection.dart';
 import 'floorplan_painter.dart';
@@ -30,6 +31,11 @@ class _FloorplanViewState extends ConsumerState<FloorplanView>
   late final AnimationController _loop =
       AnimationController(vsync: this, duration: const Duration(seconds: 1));
 
+  /// Tap-to-ignite ripple.
+  late final AnimationController _ripple =
+      AnimationController(vsync: this, duration: const Duration(milliseconds: 700));
+  List<int>? _rippleCell;
+
   Map<String, DronePose> _from = {};
   Map<String, DronePose> _to = {};
 
@@ -37,6 +43,7 @@ class _FloorplanViewState extends ConsumerState<FloorplanView>
   void dispose() {
     _anim.dispose();
     _loop.dispose();
+    _ripple.dispose();
     super.dispose();
   }
 
@@ -93,6 +100,12 @@ class _FloorplanViewState extends ConsumerState<FloorplanView>
   @override
   Widget build(BuildContext context) {
     ref.listen(selectedTargetProvider, (_, _) => _syncLoop());
+    ref.listen(ignitePingProvider, (_, ping) {
+      if (ping == null) return;
+      _rippleCell = ping.cell;
+      _ripple.duration = Duration(milliseconds: MediaQuery.disableAnimationsOf(context) ? 1000 : 700);
+      _ripple.forward(from: 0);
+    });
     ref.listen(stateProvider, (_, next) {
       if (next case AsyncData(:final value)) _onState(value);
     });
@@ -104,18 +117,29 @@ class _FloorplanViewState extends ConsumerState<FloorplanView>
     final reduceMotion = MediaQuery.disableAnimationsOf(context);
 
     return switch (map) {
-      AsyncData(:final value) => AnimatedBuilder(
-          animation: Listenable.merge([_anim, _loop]),
-          builder: (context, _) => CustomPaint(
-            size: Size.infinite,
-            painter: FloorplanPainter(
-              map: value,
-              state: state,
-              drones: _current(),
-              emergency: state != null && !_standby.contains(state.phase),
-              selectedId: selected,
-              flashDroneId: flash,
-              phase: reduceMotion ? null : _loop.value,
+      AsyncData(:final value) => LayoutBuilder(
+          builder: (context, c) => GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTapUp: (d) {
+              final cell = FloorplanLayout.of(value, c.biggest)?.cellAt(d.localPosition);
+              if (cell != null) tapMapCell(ref, cell);
+            },
+            child: AnimatedBuilder(
+              animation: Listenable.merge([_anim, _loop, _ripple]),
+              builder: (context, _) => CustomPaint(
+                size: Size.infinite,
+                painter: FloorplanPainter(
+                  map: value,
+                  state: state,
+                  drones: _current(),
+                  emergency: state != null && !_standby.contains(state.phase),
+                  selectedId: selected,
+                  flashDroneId: flash,
+                  phase: reduceMotion ? null : _loop.value,
+                  ripple: _ripple.isAnimating && _rippleCell != null ? IgniteRipple(_rippleCell!, _ripple.value) : null,
+                  reduceMotion: reduceMotion,
+                ),
+              ),
             ),
           ),
         ),

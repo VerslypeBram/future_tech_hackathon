@@ -618,6 +618,46 @@ function onRoutes(list) {
   }
 }
 
+// --- ignite ripple ---------------------------------------------------------------------
+
+// Confirms a tap-to-ignite: two red rings grow from the cell and fade (0.7 s).
+// With reduced motion: one static ring that fades out.
+const ripples = [];
+const RIPPLE_SECONDS = 0.7;
+function addRipple(cell) {
+  if (!map || !Array.isArray(cell) || cell.length !== 2) return;
+  const cs = map.cellSize;
+  const pos = w2t((cell[0] + 0.5) * cs, (cell[1] + 0.5) * cs, 0.06);
+  for (const delay of reduceMotion ? [0] : [0, 0.18]) {
+    const m = new THREE.Mesh(new THREE.RingGeometry(0.9, 1, 48),
+      new THREE.MeshBasicMaterial({ color: C.critical, transparent: true, depthTest: false, side: THREE.DoubleSide }));
+    m.rotation.x = -Math.PI / 2;
+    m.position.copy(pos);
+    m.renderOrder = 13;
+    m.visible = false;
+    scene.add(m);
+    ripples.push({ m, age: -delay, cs });
+  }
+}
+function animateRipples(dt) {
+  for (let i = ripples.length - 1; i >= 0; i--) {
+    const r = ripples[i];
+    r.age += dt;
+    if (r.age >= RIPPLE_SECONDS) {
+      scene.remove(r.m);
+      r.m.geometry.dispose();
+      r.m.material.dispose();
+      ripples.splice(i, 1);
+      continue;
+    }
+    if (r.age < 0) continue;
+    const t = r.age / RIPPLE_SECONDS;
+    r.m.visible = true;
+    r.m.scale.setScalar(reduceMotion ? r.cs * 3 : r.cs * (1 + 5 * t));
+    r.m.material.opacity = 1 - t;
+  }
+}
+
 // --- messages ------------------------------------------------------------------------
 
 function handle(msg) {
@@ -646,6 +686,9 @@ function handle(msg) {
     case 'select':
       selectedId = msg.id ?? null;
       onPersons(lastPersons);
+      break;
+    case 'ignite':
+      addRipple(msg.cell);
       break;
     case 'flash':
       // A route changed ("Route gewijzigd"): draw it thicker for a moment.
@@ -696,6 +739,7 @@ renderer.setAnimationLoop(() => {
   const dt = Math.min(clock.getDelta(), 0.1);
   const t = clock.elapsedTime;
   animateDrones(dt);
+  animateRipples(dt);
   if (!reduceMotion) {
     // Fire pulse: 1.6 s sine loop (§8).
     const pulse = 1 + 0.12 * Math.sin((t * 2 * Math.PI) / 1.6);

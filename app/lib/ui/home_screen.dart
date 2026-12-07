@@ -10,10 +10,12 @@ import '../data/mock_source.dart';
 import '../models/models.dart';
 import '../state/providers.dart';
 import '../state/alert_effects.dart';
+import '../state/jury.dart';
 import '../state/alert_log.dart';
 import 'floorplan_view.dart';
 import 'labels.dart';
 import 'settings_screen.dart';
+import 'system_fullscreen.dart';
 import 'theme/theme.dart';
 import 'viewer3d/viewer3d.dart';
 import 'widgets/action_bar.dart';
@@ -21,6 +23,7 @@ import 'widgets/alerts.dart';
 import 'widgets/drone_card.dart';
 import 'widgets/effects.dart';
 import 'widgets/ds_widgets.dart';
+import 'widgets/jury_controls.dart';
 import 'widgets/overview.dart';
 import 'widgets/person_list.dart';
 
@@ -56,7 +59,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   ViewMode _mode = ViewMode.model;
   final _buildingKey = GlobalKey(debugLabel: 'building');
 
-  /// Map fills the whole screen (standby chrome hidden, Android immersive).
+  /// Demo mode: system bars hidden / browser fullscreen. In standby the
+  /// header and action bar go too; in emergency everything stays (the safety
+  /// controls must remain reachable).
   bool _fullscreen = false;
 
   _Tab _tab = _Tab.map; // phone
@@ -64,25 +69,34 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   int _seenLog = 0; // newest log entry id that was on screen
   bool _wasEmergency = false;
   bool _personsOpen = false; // emergency: person list floating over the map
+  bool _dronesOpen = false; // emergency: drone cards floating over the map
 
   void _setFullscreen(bool on) {
     setState(() => _fullscreen = on);
-    SystemChrome.setEnabledSystemUIMode(on ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge);
+    setSystemFullscreen(on);
   }
 
   @override
   void dispose() {
-    if (_fullscreen) SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    if (_fullscreen) setSystemFullscreen(false);
     super.dispose();
   }
 
   /// Feedback on success or refusal comes back from the backend as an
   /// `Alert`; only a failed send (no connection) is reported here.
-  Future<void> _send(Command cmd) async {
-    try {
-      await ref.read(dataSourceProvider).send(cmd);
-    } catch (_) {
-      ref.read(alertLogProvider.notifier).push(const Alert(level: 'warning', text: 'Niet verzonden: geen verbinding'));
+  Future<void> _send(Command cmd) => sendCommand(ref, cmd);
+
+  /// Hidden: long-press on the title (phase banner / alarm bar).
+  Future<void> _confirmReset() async {
+    final ok = await confirmDialog(
+      context,
+      title: 'Scenario resetten?',
+      body: 'Alles begint opnieuw: kaart, brand en personen. Drones die vliegen worden gestopt.',
+      action: 'Resetten',
+    );
+    if (ok && mounted) {
+      setState(() => _personsOpen = _dronesOpen = false);
+      await resetScenario(ref);
     }
   }
 
@@ -110,6 +124,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     if (emergency && !_wasEmergency) _tab = _Tab.map; // alarm → show the map
     _wasEmergency = emergency;
     final tab = _fullscreen ? _Tab.map : _tab;
+    final igniteAvailable = state != null && ignitePhases.contains(state.phase);
+    final igniteOn = ref.watch(igniteModeProvider) && igniteAvailable;
 
     // Log badge: entries newer than the last ones that were on screen.
     final log = ref.watch(alertLogProvider);
@@ -126,23 +142,37 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         mode: _mode,
         onDim: (d) => setState(() => _dim = d),
         onMode: (m) => setState(() => _mode = m),
-        fullscreen: emergency ? null : _fullscreen,
+        fullscreen: _fullscreen,
         onFullscreen: () => _setFullscreen(!_fullscreen),
+        ignite: igniteAvailable,
       ),
+      igniteOn: igniteOn,
       overlay: emergency
           ? _EmergencyOverlay(
               state: state,
               personsOpen: _personsOpen,
-              onTogglePersons: () => setState(() => _personsOpen = !_personsOpen),
+              dronesOpen: _dronesOpen,
+              onTogglePersons: () => setState(() {
+                _personsOpen = !_personsOpen;
+                _dronesOpen = false;
+              }),
             )
           : _fullscreen
-              ? Align(alignment: Alignment.bottomLeft, child: StatusChip(label: phase.label, color: phase.color, icon: phase.icon))
+              ? Row(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    StatusChip(label: phase.label, color: phase.color, icon: phase.icon),
+                    const Spacer(),
+                    // The safety stop stays within reach in demo mode.
+                    if (canLandAll(state)) SizedBox(width: 260, child: LandAllButton(state: state)),
+                  ],
+                )
               : null,
       child: IndexedStack(
         index: _dim.index,
         sizing: StackFit.expand,
         children: [
-          widget.threeD ?? Viewer3D(mode: _mode),
+          widget.threeD ?? Viewer3D(mode: _mode, onCellTap: (c) => tapMapCell(ref, c)),
           const FloorplanView(),
         ],
       ),
@@ -212,7 +242,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
               switchInCurve: Curves.easeInOutCubic,
               switchOutCurve: Curves.easeInOutCubic,
               child: emergency
-                  ? _AlarmBar(key: const ValueKey('alarm'), state: state, map: map)
+                  ? _AlarmBar(key: const ValueKey('alarm'), state: state, map: map, onReset: _confirmReset)
                   : !standby
                       ? const SizedBox(key: ValueKey('fullscreen'), width: double.infinity)
                       : Padding(
@@ -224,8 +254,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                               _Header(
                                 phase: phase,
                                 status: status,
-                                onCommand: _send,
                                 onSkipMapping: _skipMapping,
+                                onReset: _confirmReset,
                               ),
                               // Phone: the KPIs live in the Overzicht tab.
                               if (wide) ...[
@@ -243,8 +273,17 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
               duration: AppMotion.modeSwitch,
               curve: Curves.easeInOutCubic,
               child: standby
-                  ? StandbyActionBar(phase: state?.phase, coverage: state?.coverage ?? 0, onCommand: _send)
-                  : const SizedBox(width: double.infinity),
+                  ? StandbyActionBar(phase: state?.phase, coverage: state?.coverage ?? 0, state: state, onCommand: _send)
+                  : emergency
+                      ? _EmergencyBar(
+                          state: state,
+                          dronesOpen: _dronesOpen,
+                          onToggleDrones: () => setState(() {
+                            _dronesOpen = !_dronesOpen;
+                            _personsOpen = false;
+                          }),
+                        )
+                      : const SizedBox(width: double.infinity),
             ),
             if (tabs) _BottomTabs(selected: tab, unread: unread, onChanged: (t) => setState(() => _tab = t)),
             if (bottomInset > 0) PointerInterceptor(child: Container(height: bottomInset, color: AppColors.surface)),
@@ -271,22 +310,28 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
 class _Header extends StatelessWidget {
   final StatusStyle phase;
   final ConnectionStatus? status;
-  final void Function(Command) onCommand;
   final VoidCallback onSkipMapping;
+  final VoidCallback onReset;
 
-  const _Header({required this.phase, required this.status, required this.onCommand, required this.onSkipMapping});
+  const _Header({required this.phase, required this.status, required this.onSkipMapping, required this.onReset});
 
   @override
   Widget build(BuildContext context) {
     return Row(
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
-        Expanded(child: PhaseBanner(phase)),
+        Expanded(
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onLongPress: onReset, // hidden reset
+            child: PhaseBanner(phase),
+          ),
+        ),
         const SizedBox(width: AppSpace.md),
         _ConnectionChip(status),
         if (status == ConnectionStatus.mock) ...[
           const SizedBox(width: AppSpace.sm),
-          _MockMenu(onCommand: onCommand, onSkipMapping: onSkipMapping),
+          IconTile(icon: Icons.fast_forward_outlined, tooltip: 'Mock: mappen overslaan', onPressed: onSkipMapping),
         ],
         const SizedBox(width: AppSpace.sm),
         IconTile(
@@ -359,48 +404,6 @@ class _StandbyStats extends StatelessWidget {
   }
 }
 
-/// Scenario shortcuts for mock mode only (the real buttons are in the action
-/// bar; Land all and Reset get their own controls in #20).
-class _MockMenu extends StatelessWidget {
-  static const _skip = 'mock_skip_mapping';
-
-  final void Function(Command) onCommand;
-  final VoidCallback onSkipMapping;
-
-  const _MockMenu({required this.onCommand, required this.onSkipMapping});
-
-  @override
-  Widget build(BuildContext context) {
-    return PopupMenuButton<String>(
-      tooltip: 'Mock-scenario',
-      onSelected: (t) => t == _skip ? onSkipMapping() : onCommand(Command(t)),
-      itemBuilder: (_) => [
-        for (final (value, label) in const [
-          (_skip, 'Mappen overslaan'),
-          ('land_all', 'Alles landen'),
-          ('reset', 'Reset scenario'),
-        ])
-          PopupMenuItem(
-            value: value,
-            padding: EdgeInsets.zero,
-            // The menu opens over the 3D view (iframe on web).
-            child: PointerInterceptor(
-              child: Container(
-                height: 48,
-                alignment: Alignment.centerLeft,
-                padding: const EdgeInsets.symmetric(horizontal: AppSpace.lg),
-                child: Text(label),
-              ),
-            ),
-          ),
-      ],
-      child: const IgnorePointer(child: IconTile(icon: Icons.science_outlined, tooltip: 'Mock-scenario', onPressed: _noop)),
-    );
-  }
-}
-
-void _noop() {}
-
 /// Tablet side panel (§7.1): tabs Drones / Overzicht / Log.
 class _SidePanel extends StatelessWidget {
   final _Tab tab;
@@ -462,7 +465,7 @@ class _DroneList extends StatelessWidget {
       padding: padding,
       itemCount: drones.length,
       separatorBuilder: (_, _) => const SizedBox(height: AppSpace.md),
-      itemBuilder: (_, i) => DroneCard(drone: drones[i]),
+      itemBuilder: (_, i) => DroneCard(drone: drones[i], trailing: CutLinkMenu(drones[i])),
     );
   }
 }
@@ -549,6 +552,9 @@ class _Toolbar extends StatelessWidget {
   final bool? fullscreen;
   final VoidCallback onFullscreen;
 
+  /// Show the *Brand stichten* toggle (READY_FOR_EMERGENCY and ALARM).
+  final bool ignite;
+
   const _Toolbar({
     required this.dim,
     required this.mode,
@@ -556,6 +562,7 @@ class _Toolbar extends StatelessWidget {
     required this.onMode,
     required this.fullscreen,
     required this.onFullscreen,
+    required this.ignite,
   });
 
   @override
@@ -586,6 +593,10 @@ class _Toolbar extends StatelessWidget {
               selected: dim,
               onChanged: onDim,
             ),
+            if (ignite) ...[
+              const SizedBox(width: AppSpace.sm),
+              const IgniteToggle(),
+            ],
             if (fullscreen != null) ...[
               const SizedBox(width: AppSpace.sm),
               PointerInterceptor(
@@ -616,7 +627,10 @@ class _BuildingPanel extends StatelessWidget {
   final Widget? overlay;
   final Widget child;
 
-  const _BuildingPanel({super.key, required this.emergency, required this.fullBleed, required this.toolbar, required this.overlay, required this.child});
+  /// Ignite mode: red frame and a hint, taps start fires.
+  final bool igniteOn;
+
+  const _BuildingPanel({super.key, required this.emergency, required this.fullBleed, required this.toolbar, required this.overlay, required this.child, required this.igniteOn});
 
   @override
   Widget build(BuildContext context) {
@@ -641,6 +655,14 @@ class _BuildingPanel extends StatelessWidget {
             top: AppSpace.md,
             child: toolbar,
           ),
+          if (igniteOn) ...[
+            Positioned.fill(
+              child: IgnorePointer(
+                child: DecoratedBox(decoration: BoxDecoration(border: Border.all(color: AppColors.critical, width: 4))),
+              ),
+            ),
+            const Positioned(left: AppSpace.lg, right: AppSpace.lg, top: 72, child: Center(child: IgniteHint())),
+          ],
           if (overlay != null)
             Positioned(left: AppSpace.lg, right: AppSpace.lg, bottom: AppSpace.lg, child: overlay!),
         ],
@@ -655,8 +677,9 @@ class _BuildingPanel extends StatelessWidget {
 class _AlarmBar extends StatefulWidget {
   final StateData? state;
   final MapData? map;
+  final VoidCallback onReset;
 
-  const _AlarmBar({super.key, required this.state, required this.map});
+  const _AlarmBar({super.key, required this.state, required this.map, required this.onReset});
 
   @override
   State<_AlarmBar> createState() => _AlarmBarState();
@@ -707,14 +730,18 @@ class _AlarmBarState extends State<_AlarmBar> {
           const Icon(Icons.local_fire_department, color: Colors.white),
           const SizedBox(width: AppSpace.md),
           Expanded(
-            child: Text(
-              'ALARM · $what · $mmss',
-              style: AppText.title.copyWith(
-                color: Colors.white,
-                fontFeatures: const [FontFeature.tabularFigures()],
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onLongPress: widget.onReset, // hidden reset
+              child: Text(
+                'ALARM · $what · $mmss',
+                style: AppText.title.copyWith(
+                  color: Colors.white,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
               ),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
             ),
           ),
           const SizedBox(width: AppSpace.md),
@@ -732,9 +759,10 @@ class _AlarmBarState extends State<_AlarmBar> {
 class _EmergencyOverlay extends StatelessWidget {
   final StateData state;
   final bool personsOpen;
+  final bool dronesOpen;
   final VoidCallback onTogglePersons;
 
-  const _EmergencyOverlay({required this.state, required this.personsOpen, required this.onTogglePersons});
+  const _EmergencyOverlay({required this.state, required this.personsOpen, required this.dronesOpen, required this.onTogglePersons});
 
   @override
   Widget build(BuildContext context) {
@@ -761,6 +789,23 @@ class _EmergencyOverlay extends StatelessWidget {
               ),
             ),
           ),
+        if (dronesOpen)
+          Align(
+            alignment: Alignment.centerLeft,
+            child: PointerInterceptor(
+              child: Container(
+                width: HomeScreen.panelWidth,
+                constraints: BoxConstraints(maxHeight: maxHeight),
+                margin: const EdgeInsets.only(bottom: AppSpace.sm),
+                decoration: BoxDecoration(
+                  color: AppColors.canvas,
+                  borderRadius: AppRadius.card,
+                  boxShadow: AppShadow.overlay,
+                ),
+                child: _DroneList(state.drones, padding: const EdgeInsets.all(AppSpace.sm)),
+              ),
+            ),
+          ),
         Wrap(
           spacing: AppSpace.sm,
           runSpacing: AppSpace.sm,
@@ -780,6 +825,52 @@ class _EmergencyOverlay extends StatelessWidget {
           ],
         ),
       ],
+    );
+  }
+}
+
+/// Bottom bar of the emergency view (§7.2): *Drones* on the left, the red
+/// *Alles landen* (hold 1 s) on the right.
+class _EmergencyBar extends StatelessWidget {
+  final StateData? state;
+  final bool dronesOpen;
+  final VoidCallback onToggleDrones;
+
+  const _EmergencyBar({required this.state, required this.dronesOpen, required this.onToggleDrones});
+
+  @override
+  Widget build(BuildContext context) {
+    return PointerInterceptor(
+      child: Container(
+        decoration: const BoxDecoration(
+          color: AppColors.surface,
+          border: Border(top: BorderSide(color: AppColors.line)),
+        ),
+        padding: const EdgeInsets.symmetric(horizontal: AppSpace.lg, vertical: AppSpace.sm),
+        child: Row(
+          children: [
+            OutlinedButton.icon(
+              onPressed: onToggleDrones,
+              style: OutlinedButton.styleFrom(
+                minimumSize: const Size(48, 48),
+                foregroundColor: AppColors.ink,
+                side: BorderSide(color: AppColors.ink, width: dronesOpen ? 2 : 1),
+                backgroundColor: dronesOpen ? AppColors.surfaceMuted : null,
+                shape: const RoundedRectangleBorder(borderRadius: AppRadius.card),
+              ),
+              icon: const Icon(Icons.flight_outlined),
+              label: Text('Drones', style: AppText.label),
+            ),
+            const Spacer(),
+            Flexible(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 300),
+                child: LandAllButton(state: state, showHint: MediaQuery.sizeOf(context).width >= 520),
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

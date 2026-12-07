@@ -3,20 +3,25 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../models/models.dart';
+import '../../state/jury.dart';
 import '../labels.dart';
 import '../theme/theme.dart';
 import 'ds_widgets.dart';
+import 'jury_controls.dart';
 
 /// §6.7 Action bar of the standby dashboard, compact (one row): one step
 /// button that follows the phase (Start mapping → Approve map) and the
 /// press-and-hold Trigger alarm. Each command is only enabled in the phase
-/// the backend accepts it in ([commandPhase]).
+/// the backend accepts it in ([commandPhase]). While a drone flies (the
+/// mapping flight), the red *Alles landen* takes the place of the alarm
+/// button: Trigger alarm is not possible then anyway.
 class StandbyActionBar extends StatefulWidget {
   final String? phase;
   final double coverage;
+  final StateData? state;
   final void Function(Command) onCommand;
 
-  const StandbyActionBar({super.key, required this.phase, this.coverage = 0, required this.onCommand});
+  const StandbyActionBar({super.key, required this.phase, this.coverage = 0, this.state, required this.onCommand});
 
   /// A sent command stays "busy" until the phase changes, at most this long.
   static const busyTimeout = Duration(seconds: 3);
@@ -76,7 +81,9 @@ class _StandbyActionBarState extends State<StandbyActionBar> {
       busy: type != null && _pending == type,
       onPressed: type == null ? null : _action(type),
     );
-    Widget alarm({required bool hint}) => HoldButton(
+    Widget alarm({required bool hint}) => canLandAll(widget.state)
+        ? LandAllButton(state: widget.state, showHint: hint)
+        : HoldButton(
           label: 'Alarm starten',
           icon: Icons.local_fire_department_outlined,
           busy: _pending == 'trigger_alarm',
