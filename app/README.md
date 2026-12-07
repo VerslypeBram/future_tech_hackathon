@@ -96,6 +96,29 @@ a command in the wrong phase only gives the warning "Niet mogelijk in fase …".
    The flask menu's "Mappen overslaan" jumps there directly.
 3. "Alarm starten" → a fire starts in the lab → `ALARM`, drones patrol; fire
    and smoke spread; fire and persons only appear once a drone has seen them.
+4. A drone picks up each found person (most urgent first) and escorts them to
+   the nearest exit (`ESCORTED` → `SAFE`, `routes` with kind `escort`); another
+   drone leads the firefighters from an exit towards the fire (kind
+   `firefighter`). Routes are re-planned around the spreading fire and, like
+   the backend's `RouteManager`, announced with the warning "Route gewijzigd"
+   (`targetId` = drone) only when they deviate more than 1.5 m. One scripted
+   beat: when the first escort leaves, the fire breaks out across the east end
+   of the corridor, so that route changes.
+
+## Emergency UI
+
+- **Person list** (priority, room, status, time trapped): phone tab "Personen",
+  tablet/emergency: tap the "Vast" chip. Trapped persons by backend `priority`
+  (1 = most urgent, 0 = unranked), then escorted, then safe. "Time trapped" is
+  counted by the app from the moment the person is discovered (the contract
+  has no timestamp). Tap a row → ring + label on the 2D map and a ring + beam in
+  3D; tap again to clear. A "Persoon gevonden…" alert/toast works the same.
+- **Alerts**: `critical` → red screen flash + sound (`assets/sounds/alert.wav`,
+  generated tones; `audioplayers`; off in Instellingen → Meldingen) and a
+  banner that stays until acknowledged. `info` / `warning` → toast (bottom right,
+  max 3, 4 / 6 s). "Route gewijzigd" also draws that drone's route thicker for 3 s.
+- **Routes**: escort blue (dashed, moving), firefighter orange (solid); both
+  with an arrow head (also with reduced motion).
 
 ## Structure
 
@@ -110,6 +133,11 @@ a command in the wrong phase only gives the warning "Niet mogelijk in fase …".
 | `lib/state/alert_log.dart` | Alert log (Log tab) and open critical alerts |
 | `lib/ui/widgets/alerts.dart` | Critical banner and event list |
 | `lib/ui/widgets/overview.dart` | Overzicht tab: KPI cards |
+| `lib/ui/widgets/person_list.dart` | Priority list of found persons |
+| `lib/ui/widgets/effects.dart` | Critical flash and toasts |
+| `lib/state/persons.dart` | Ranking, room lookup, time-trapped clocks |
+| `lib/state/selection.dart` | Selected person (map highlight), route flash |
+| `lib/state/alert_effects.dart` | Sound / flash / toast per new alert |
 | `lib/state/providers.dart` | Settings (host, mock) saved on device, data source, streams |
 | `lib/ui/home_screen.dart` | Standby / Emergency layouts |
 | `lib/ui/theme/`, `lib/ui/widgets/` | Design tokens, theme, shared components |

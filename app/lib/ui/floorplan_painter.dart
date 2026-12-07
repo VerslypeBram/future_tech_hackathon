@@ -3,6 +3,7 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 
 import '../models/models.dart';
+import '../state/persons.dart';
 import 'theme/tokens.dart';
 
 /// Interpolated drone pose used for drawing.
@@ -25,7 +26,31 @@ class FloorplanPainter extends CustomPainter {
   final List<DronePose> drones;
   final bool emergency;
 
-  FloorplanPainter({required this.map, required this.state, required this.drones, this.emergency = false});
+  /// Person id highlighted from the priority list (pulsing ring + label).
+  final String? selectedId;
+
+  /// Drone whose route just changed: drawn thicker.
+  final String? flashDroneId;
+
+  /// 0..1 loop (1 s): dash movement of escort routes and the selection pulse.
+  /// Null = reduced motion (solid lines, static ring).
+  final double? phase;
+
+  FloorplanPainter({
+    required this.map,
+    required this.state,
+    required this.drones,
+    this.emergency = false,
+    this.selectedId,
+    this.flashDroneId,
+    this.phase,
+  });
+
+  /// Escort = blue (`info`), firefighter = orange (`primary`) (§2.3).
+  static const routeColors = {
+    'escort': AppColors.info,
+    'firefighter': AppColors.primary,
+  };
 
   static const _cellColors = {
     CellType.floor: AppColors.surface,
@@ -107,6 +132,9 @@ class FloorplanPainter extends CustomPainter {
                 .createShader(Rect.fromCircle(center: c, radius: r)),
         );
       }
+      for (final r in s.routes) {
+        _drawRoute(canvas, r, scale);
+      }
       for (final p in s.persons.where((p) => p.discovered)) {
         final color = _personColors[p.status] ?? AppColors.critical;
         canvas.drawCircle(Offset(p.x, p.y), 0.42, Paint()..color = Colors.white);
@@ -116,6 +144,15 @@ class FloorplanPainter extends CustomPainter {
 
     for (final d in drones) {
       _drawDrone(canvas, d);
+    }
+
+    final sel = s?.persons.where((p) => p.discovered && p.id == selectedId).firstOrNull;
+    if (sel != null) {
+      final pulse = phase == null ? 0.0 : 0.5 + 0.5 * sin(phase! * 2 * pi);
+      canvas.drawCircle(Offset(sel.x, sel.y), 0.75 + 0.12 * pulse,
+          Paint()..color = Colors.white..style = PaintingStyle.stroke..strokeWidth = 5 / scale);
+      canvas.drawCircle(Offset(sel.x, sel.y), 0.75 + 0.12 * pulse,
+          Paint()..color = AppColors.ink..style = PaintingStyle.stroke..strokeWidth = 2.5 / scale);
     }
 
     canvas.restore();
@@ -132,6 +169,81 @@ class FloorplanPainter extends CustomPainter {
       final center = toScreen((sx / r.cells.length + 0.5) * cs, (sy / r.cells.length + 0.5) * cs);
       _label(canvas, r.name, center);
     }
+
+    // Person priority badges (§6.10) and the selection callout, unflipped.
+    for (final p in s?.persons.where((p) => p.discovered) ?? const <Person>[]) {
+      final at = toScreen(p.x, p.y);
+      if (p.priority > 0) _badge(canvas, '${p.priority}', at + const Offset(11, -11));
+      if (p.id == selectedId) {
+        _label(canvas, 'Prio ${p.priority > 0 ? p.priority : '–'} · ${roomNameAt(map, p.x, p.y)}', at + const Offset(0, 34));
+      }
+    }
+  }
+
+  void _badge(Canvas canvas, String text, Offset center) {
+    final tp = TextPainter(
+      text: TextSpan(text: text, style: AppText.overline.copyWith(color: Colors.white, fontWeight: FontWeight.w700)),
+      textDirection: TextDirection.ltr,
+    )..layout();
+    final box = Rect.fromCenter(center: center, width: max(14, tp.width + 6), height: 14);
+    canvas.drawRRect(RRect.fromRectAndRadius(box, const Radius.circular(2)), Paint()..color = AppColors.ink);
+    tp.paint(canvas, box.center - Offset(tp.width / 2, tp.height / 2));
+  }
+
+  /// Route polyline (world meters, canvas is already scaled): white casing
+  /// for legibility, then the colored line. Escort routes are dashed and run
+  /// in the direction of travel; the firefighter route is solid (§2.3).
+  void _drawRoute(Canvas canvas, RoutePath r, double scale) {
+    if (r.points.length < 2) return;
+    final color = routeColors[r.kind] ?? AppColors.ink;
+    final flash = r.droneId != null && r.droneId == flashDroneId;
+    final w = (flash ? 6.0 : 3.0) / scale;
+    final dashed = r.kind == 'escort' && phase != null;
+
+    final path = Path()..moveTo(r.points.first[0], r.points.first[1]);
+    for (final p in r.points.skip(1)) {
+      path.lineTo(p[0], p[1]);
+    }
+    final casing = Paint()
+      ..color = Colors.white
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = w + 2 / scale
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+    final line = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = w
+      ..strokeCap = dashed ? StrokeCap.butt : StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+    canvas.drawPath(path, casing);
+    canvas.drawPath(dashed ? _dashed(path, 0.45, 0.3, phase! * 0.75) : path, line);
+
+    // Arrow head at the end: direction of travel, also without motion.
+    final a = r.points[r.points.length - 2], b = r.points.last;
+    final ang = atan2(b[1] - a[1], b[0] - a[0]);
+    final tip = Offset(b[0], b[1]);
+    final head = Path()
+      ..moveTo(tip.dx, tip.dy)
+      ..lineTo(tip.dx - 0.5 * cos(ang - 0.45), tip.dy - 0.5 * sin(ang - 0.45))
+      ..lineTo(tip.dx - 0.5 * cos(ang + 0.45), tip.dy - 0.5 * sin(ang + 0.45))
+      ..close();
+    canvas.drawPath(head, Paint()..color = color);
+  }
+
+  /// [path] cut into dashes; [shift] moves them forward (meters).
+  static Path _dashed(Path path, double dash, double gap, double shift) {
+    final out = Path();
+    final period = dash + gap;
+    for (final m in path.computeMetrics()) {
+      var d = -(shift % period);
+      while (d < m.length) {
+        final a = max(0.0, d), b = min(m.length, d + dash);
+        if (b > a) out.addPath(m.extractPath(a, b), Offset.zero);
+        d += period;
+      }
+    }
+    return out;
   }
 
   void _label(Canvas canvas, String text, Offset center) {
@@ -162,7 +274,13 @@ class FloorplanPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(FloorplanPainter old) =>
-      old.map != map || old.state != state || old.drones != drones || old.emergency != emergency;
+      old.map != map ||
+      old.state != state ||
+      old.drones != drones ||
+      old.emergency != emergency ||
+      old.selectedId != selectedId ||
+      old.flashDroneId != flashDroneId ||
+      old.phase != phase;
 }
 
 Color parseHexColor(String hex) {

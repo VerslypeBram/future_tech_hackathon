@@ -5,6 +5,8 @@
 //   {type:'state', state}                      → drones, hazards, persons, routes
 //   {type:'points', reset, points:[x,y,z,...]} → scan point cloud
 //   {type:'view', mode:'model'|'scan'|'map'}
+//   {type:'select', id}                        → highlight a person (ring + beam), null = none
+//   {type:'flash', droneId}                    → draw that drone's route thicker, null = normal
 // Back to the app: {type:'ready'}, {type:'cell', cell:[cx,cy]} (tap on floor).
 //
 // View modes:
@@ -44,7 +46,8 @@ const css = (hex) => '#' + hex.toString(16).padStart(6, '0');
 const STANDBY = new Set(['PRE_MAPPING', 'MAPPING', 'MAPPING_COMPLETE', 'READY_FOR_EMERGENCY']);
 const CELL = { floor: 0, wall: 1, door: 2, window: 3, exit: 4 };
 const PERSON_COLORS = { TRAPPED: C.critical, ESCORTED: C.primary, SAFE: C.success };
-const ROUTE_COLORS = { escort: C.primary, firefighter: C.info };
+// Escort = blue, firefighter = orange (DESIGN_SYSTEM.md §2.3).
+const ROUTE_COLORS = { escort: C.info, firefighter: C.primary };
 const DEFAULT_WALL_H = 2.6;
 // Walls are drawn as a horizontal section (like a floor plan) so every room,
 // person and fire stays visible from above. Full height: "Scan" mode.
@@ -492,6 +495,7 @@ const routeGroup = new THREE.Group();
 scene.add(hazardGroup, personGroup, routeGroup);
 const pulsing = [];
 let hazardKey = '', personKey = '', routeKey = '';
+let selectedId = null, flashDrone = null, lastPersons = [], lastRoutes = [];
 
 function onHazards(list) {
   const vis = list.filter((h) => h.discovered);
@@ -563,8 +567,9 @@ function personSprite(status, priority) {
 }
 
 function onPersons(list) {
+  lastPersons = list;
   const vis = list.filter((p) => p.discovered);
-  const key = vis.map((p) => `${p.id}${p.status}${p.priority}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join('|');
+  const key = selectedId + '#' + vis.map((p) => `${p.id}${p.status}${p.priority}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join('|');
   if (key === personKey) return;
   personKey = key;
   personGroup.clear();
@@ -579,18 +584,35 @@ function onPersons(list) {
     ring.rotation.x = -Math.PI / 2;
     ring.position.copy(w2t(p.x, p.y, 0.03));
     personGroup.add(marker, stem, ring);
+    if (p.id === selectedId) {
+      // Selected in the list: white + ink ring on the floor and a tall beam.
+      for (const [r0, r1, color] of [[0.6, 0.78, 0xffffff], [0.66, 0.74, C.ink]]) {
+        const sel = new THREE.Mesh(new THREE.RingGeometry(r0, r1, 40),
+          new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide, depthTest: false }));
+        sel.rotation.x = -Math.PI / 2;
+        sel.position.copy(w2t(p.x, p.y, 0.05));
+        sel.renderOrder = 12;
+        personGroup.add(sel);
+      }
+      const beam = new THREE.Line(
+        new THREE.BufferGeometry().setFromPoints([w2t(p.x, p.y, 0), w2t(p.x, p.y, 2.6)]),
+        new THREE.LineBasicMaterial({ color: C.ink, depthTest: false }));
+      beam.renderOrder = 12;
+      personGroup.add(beam);
+    }
   }
 }
 
 function onRoutes(list) {
-  const key = JSON.stringify(list);
+  lastRoutes = list;
+  const key = flashDrone + '#' + JSON.stringify(list);
   if (key === routeKey) return;
   routeKey = key;
   routeGroup.clear();
   for (const r of list) {
     if (!r.points || r.points.length < 2) continue;
     const curve = new THREE.CatmullRomCurve3(r.points.map(([x, y]) => w2t(x, y, 0.15)), false, 'catmullrom', 0);
-    const tube = new THREE.Mesh(new THREE.TubeGeometry(curve, r.points.length * 8, 0.05, 6),
+    const tube = new THREE.Mesh(new THREE.TubeGeometry(curve, r.points.length * 8, r.droneId && r.droneId === flashDrone ? 0.11 : 0.05, 6),
       new THREE.MeshBasicMaterial({ color: ROUTE_COLORS[r.kind] ?? C.ink }));
     routeGroup.add(tube);
   }
@@ -620,6 +642,15 @@ function handle(msg) {
       break;
     case 'view':
       setViewMode(msg.mode);
+      break;
+    case 'select':
+      selectedId = msg.id ?? null;
+      onPersons(lastPersons);
+      break;
+    case 'flash':
+      // A route changed ("Route gewijzigd"): draw it thicker for a moment.
+      flashDrone = msg.droneId ?? null;
+      onRoutes(lastRoutes);
       break;
   }
 }
