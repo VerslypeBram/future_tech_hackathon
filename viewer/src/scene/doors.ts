@@ -25,8 +25,10 @@ export interface Door {
   n: Pt;
   /** clear width of the opening */
   w: number;
-  /** -1 or 1: side (along u) of the sidelight; the hinge is on the other side */
+  /** -1 or 1: side (along u) of the sidelight, 0 = none (no wall there to put it in) */
   side: number;
+  /** -1 or 1: side (along u) of the hinge of a single leaf */
+  hinge: number;
   /** opening angle in radians, 0 = shut */
   open: number;
   /** cut in the wall along u, relative to c */
@@ -43,6 +45,53 @@ const hash = (n: number) => {
   x ^= x >>> 13;
   return (x >>> 0) / 4294967296;
 };
+
+type Line = { a: Pt; b: Pt; len: number; u: Pt };
+
+/** How much of the stretch t0..t1 along the line c + t*u has a wall running along it, meters. */
+function coverage(lines: Line[], c: Pt, u: Pt, t0: number, t1: number): number {
+  const spans: [number, number][] = [];
+  for (const l of lines) {
+    if (l.len < 0.05 || Math.abs(l.u[0] * u[1] - l.u[1] * u[0]) > 0.34) continue;
+    if (Math.abs((c[0] - l.a[0]) * l.u[1] - (c[1] - l.a[1]) * l.u[0]) > 0.35) continue;
+    const ta = dot([l.a[0] - c[0], l.a[1] - c[1]], u), tb = dot([l.b[0] - c[0], l.b[1] - c[1]], u);
+    const s0 = Math.max(t0, Math.min(ta, tb)), s1 = Math.min(t1, Math.max(ta, tb));
+    if (s1 > s0) spans.push([s0, s1]);
+  }
+  spans.sort((p, q) => p[0] - q[0]);
+  let sum = 0, end = -Infinity;
+  for (const [s0, s1] of spans) {
+    if (s1 <= end) continue;
+    sum += s1 - Math.max(s0, end);
+    end = s1;
+  }
+  return sum;
+}
+
+/** True when two segments cross (touching ends don't count). */
+function segHit(p1: Pt, p2: Pt, q1: Pt, q2: Pt): boolean {
+  const cr = (a: Pt, b: Pt, c: Pt) => (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+  const d1 = cr(q1, q2, p1), d2 = cr(q1, q2, p2), d3 = cr(p1, p2, q1), d4 = cr(p1, p2, q2);
+  return ((d1 > 1e-9 && d2 < -1e-9) || (d1 < -1e-9 && d2 > 1e-9)) && ((d3 > 1e-9 && d4 < -1e-9) || (d3 < -1e-9 && d4 > 1e-9));
+}
+
+/** True when a wall that is not part of this wall runs through the opening lo..hi (inset a little, so walls meeting the frame are fine). */
+function crosses(lines: Line[], c: Pt, u: Pt, lo: number, hi: number): boolean {
+  const n: Pt = [-u[1], u[0]];
+  const P = (t: number, k: number): Pt => [c[0] + u[0] * t + n[0] * k, c[1] + u[1] * t + n[1] * k];
+  const box: [Pt, Pt][] = [[P(lo + 0.1, -0.12), P(hi - 0.1, -0.12)], [P(lo + 0.1, 0.12), P(hi - 0.1, 0.12)], [P(lo + 0.1, 0), P(hi - 0.1, 0)]];
+  return lines.some((l) => {
+    if (l.len < 0.2) return false;
+    const parallel = Math.abs(l.u[0] * u[1] - l.u[1] * u[0]) < 0.34;
+    if (parallel && Math.abs((c[0] - l.a[0]) * l.u[1] - (c[1] - l.a[1]) * l.u[0]) <= 0.35) return false; // the wall itself
+    if (box.some(([a, b]) => segHit(a, b, l.a, l.b))) return true;
+    // a wall that ends in the doorway (a T-junction right where the door would be)
+    return [l.a, l.b].some((e) => {
+      const t = dot([e[0] - c[0], e[1] - c[1]], u), k = dot([e[0] - c[0], e[1] - c[1]], n);
+      return t > lo + 0.05 && t < hi - 0.05 && Math.abs(k) < 0.4;
+    });
+  });
+}
 
 /**
  * Places a door at every group of door cells and returns the walls with the
@@ -83,58 +132,70 @@ export function placeDoors(map: SimMap, walls: [Pt, Pt][]): { doors: Door[]; wal
 
   const doors: Door[] = [];
   // only classrooms (Lokaal) and small rooms like the toilets have a real door; the openings
-  // to the hallway, atrium, lobby and the bigger open spaces stay open
+  // to the hallway, atrium, lobby and the bigger open spaces stay open. A small Ruimte at an
+  // exit is the exit's entrance hall, not a toilet: no doors in the escape route.
+  const exitCells = new Set((map.exits ?? []).map(([x, y]) => y * W + x));
+  const atExit = (cellsOf: [number, number][]) =>
+    cellsOf.some(([x, y]) => {
+      for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) if (exitCells.has((y + dy) * W + x + dx)) return true;
+      return false;
+    });
+  const exitHall = new Set(map.rooms.filter((r) => r.id.startsWith('space') && r.cells.length * cs * cs <= SMALL_ROOM_M2 && atExit(r.cells)).map((r) => r.id));
   const hasDoor = new Set(
-    map.rooms.filter((r) => r.id.startsWith('room') || (r.id.startsWith('space') && r.cells.length * cs * cs <= SMALL_ROOM_M2)).map((r) => r.id),
+    map.rooms
+      .filter((r) => r.id.startsWith('room') || (r.id.startsWith('space') && r.cells.length * cs * cs <= SMALL_ROOM_M2 && !exitHall.has(r.id)))
+      .map((r) => r.id),
   );
-  groups.forEach((g, gi) => {
+  // the biggest door openings first: a room gets at most two doors, so noise in the plan loses
+  const perRoom = new Map<string, Pt[]>();
+  const order = groups.map((g, gi) => ({ g, gi })).sort((a, b) => b.g.length - a.g.length);
+  order.forEach(({ g, gi }) => {
     const pts = g.map((i): Pt => [((i % W) + 0.5) * cs, (Math.floor(i / W) + 0.5) * cs]);
     const p: Pt = [pts.reduce((s, q) => s + q[0], 0) / pts.length, pts.reduce((s, q) => s + q[1], 0) / pts.length];
-    // the wall the door sits in: closest line, the door at most a bit past its ends
-    let best = -1, bestScore = 1.0;
-    lines.forEach((l, k) => {
-      if (l.len < 0.4) return;
-      const t = dot([p[0] - l.a[0], p[1] - l.a[1]], l.u);
-      const off = Math.abs((p[0] - l.a[0]) * l.u[1] - (p[1] - l.a[1]) * l.u[0]);
-      const past = Math.max(0, -t, t - l.len);
-      const score = off + 0.6 * past;
-      if (past < 1.2 && score < bestScore) { bestScore = score; best = k; }
-    });
-    let u: Pt, c: Pt;
-    if (best >= 0) {
-      const l = lines[best];
-      u = l.u;
-      const t = dot([p[0] - l.a[0], p[1] - l.a[1]], u);
-      c = [l.a[0] + u[0] * t, l.a[1] + u[1] * t];
-    } else {
-      // no traced wall line close by (a gap in the tracing): take the direction of the wall
-      // cells around the door instead, and stand the door in that gap
-      const R = 3, ws: Pt[] = [];
-      const near = new Set<number>();
-      for (const i of g) {
-        const x = i % W, y = (i - x) / W;
-        for (let dy = -R; dy <= R; dy++)
-          for (let dx = -R; dx <= R; dx++) {
-            const nx = x + dx, ny = y + dy, j = ny * W + nx;
-            if (nx < 0 || ny < 0 || nx >= W || ny >= H || near.has(j) || cells[j] !== CELL.WALL) continue;
-            near.add(j);
-            ws.push([(nx + 0.5) * cs, (ny + 0.5) * cs]);
-          }
+    // the wall the door sits in: the closest lines (the door at most a bit past their ends);
+    // the first one the door passes every check in wins. No wall line close by (a gap in the
+    // tracing): no door, it would stand there on its own
+    const cands = lines
+      .map((l, k) => {
+        const t = dot([p[0] - l.a[0], p[1] - l.a[1]], l.u);
+        const off = Math.abs((p[0] - l.a[0]) * l.u[1] - (p[1] - l.a[1]) * l.u[0]);
+        const past = Math.max(0, -t, t - l.len);
+        return { k, t, score: off + 0.6 * past, ok: l.len >= 0.4 && past < 1.2 };
+      })
+      .filter((x) => x.ok && x.score < 1.0)
+      .sort((x, y) => x.score - y.score)
+      .slice(0, 4);
+    // a wall poking into the doorway: slide the door a little along its wall
+    for (const cand of cands)
+      for (const shift of [0, 0.3, -0.3, 0.6, -0.6]) {
+        const l = lines[cand.k];
+        const door = tryDoor(l.u, [l.a[0] + l.u[0] * (cand.t + shift), l.a[1] + l.u[1] * (cand.t + shift)], g, gi, pts);
+        if (door) { doors.push(door); return; }
       }
-      if (ws.length < 3) return;
-      const mx = ws.reduce((s, q) => s + q[0], 0) / ws.length, my = ws.reduce((s, q) => s + q[1], 0) / ws.length;
-      let sxx = 0, syy = 0, sxy = 0;
-      for (const [x, y] of ws) { sxx += (x - mx) ** 2; syy += (y - my) ** 2; sxy += (x - mx) * (y - my); }
-      const a = 0.5 * Math.atan2(2 * sxy, sxx - syy);
-      u = [Math.cos(a), Math.sin(a)];
-      c = p;
-    }
-    if (doors.some((d) => Math.hypot(d.c[0] - c[0], d.c[1] - c[1]) < 1.0)) return;
+  });
+
+  function tryDoor(u: Pt, c: Pt, g: number[], gi: number, pts: Pt[]): Door | null {
+    // one doorway, one door: nothing within 1.5 m of another door
+    if (doors.some((d) => Math.hypot(d.c[0] - c[0], d.c[1] - c[1]) < 1.5)) return null;
 
     // width from how far the door cells run along the wall: one leaf, or a double door
     const along = pts.map((q) => dot([q[0] - c[0], q[1] - c[1]], u));
     const extent = Math.max(...along) - Math.min(...along) + cs;
-    const w = extent <= 1.1 ? 1.0 : Math.min(2.0, extent);
+    let w = extent <= 1.1 ? 1.0 : Math.min(2.0, extent);
+    // the traced wall already has an opening here: the door fills it exactly, frame against the wall
+    const covered = (t: number) => coverage(lines, c, u, t - 0.05, t + 0.05) > 0.02;
+    if (!covered(0)) {
+      let tl = 0, tr = 0;
+      while (tl > -1.6 && !covered(tl - 0.05)) tl -= 0.05;
+      while (tr < 1.6 && !covered(tr + 0.05)) tr += 0.05;
+      if (tl > -1.6 && tr < 1.6) {
+        const gap = tr - tl - 2 * FRAME;
+        if (gap > 2.0) return null; // a wide opening: an open passage, no door
+        w = Math.max(0.8, gap);
+        c = [c[0] + u[0] * (tl + tr) / 2, c[1] + u[1] * (tl + tr) / 2];
+        if (doors.some((d) => Math.hypot(d.c[0] - c[0], d.c[1] - c[1]) < 1.5)) return null;
+      }
+    }
 
     // swing into the room, not into the hallway
     let n: Pt = [-u[1], u[0]];
@@ -144,15 +205,70 @@ export function placeDoors(map: SimMap, walls: [Pt, Pt][]): { doors: Door[]; wal
     };
     const front = roomAt(1), back = roomAt(-1);
     // a door only where one side is a classroom or a toilet-sized room; the rest is an open passage
-    if (!(front && hasDoor.has(front)) && !(back && hasDoor.has(back))) return;
+    if (!(front && hasDoor.has(front)) && !(back && hasDoor.has(back))) return null;
+    if ((front && exitHall.has(front)) || (back && exitHall.has(back))) return null;
+    // a room on both sides: a door leads somewhere, not into the facade or a traced blank
+    if (!front || !back || front === back) return null;
+    const rooms = [front, back].filter((r): r is string => !!r && hasDoor.has(r));
+    if (rooms.some((r) => (perRoom.get(r)?.length ?? 0) >= 2)) return null;
+    // two doors into the same room stand at least 3 m apart
+    if (rooms.some((r) => perRoom.get(r)?.some((q) => Math.hypot(q[0] - c[0], q[1] - c[1]) < 3))) return null;
+    // and no door right at an exit: that is the escape route
+    if ((map.exits ?? []).some(([x, y]) => Math.hypot((x + 0.5) * cs - c[0], (y + 0.5) * cs - c[1]) < 2)) return null;
     if ((front === 'corridor' && back && back !== 'corridor') || (!front && back)) n = [-n[0], -n[1]];
 
-    const side = hash(gi * 7 + 3) < 0.5 ? -1 : 1;
-    const isOpen = hash(gi * 13 + 1) < OPEN_SHARE;
-    const open = isOpen ? ((70 + hash(gi * 29 + 5) * 30) * Math.PI) / 180 : 0;
-    const near = w / 2 + FRAME, far = w / 2 + FRAME + SIDE_W + FRAME;
-    doors.push({ cells: g, c, u, n, w, side, open, lo: side < 0 ? -far : -near, hi: side < 0 ? near : far });
-  });
+    // ---- sanity checks, so no door stands somewhere odd ----
+    const wallBeside = (t0: number, t1: number) => coverage(lines, c, u, t0, t1);
+    // it has to stand in a wall: some wall right next to the opening, at least on one side
+    if (wallBeside(-w / 2 - 0.6, -w / 2) < 0.4 || wallBeside(w / 2, w / 2 + 0.6) < 0.4) return null;
+    // the sidelight goes where there was wall to put it in; no room for it on either side: none
+    const glassSpan = (sd: number): [number, number] => {
+      const a0 = sd * (w / 2 + FRAME), a1 = sd * (w / 2 + 2 * FRAME + SIDE_W);
+      return a0 < a1 ? [a0, a1] : [a1, a0];
+    };
+    const fits = (sd: number) => wallBeside(...glassSpan(sd)) >= (SIDE_W + 2 * FRAME) * 0.8;
+    const pref = hash(gi * 7 + 3) < 0.5 ? -1 : 1;
+    let side = fits(pref) ? pref : fits(-pref) ? -pref : 0;
+    const span = (sd: number): [number, number] => {
+      const near = w / 2 + FRAME, far = w / 2 + 2 * FRAME + SIDE_W;
+      return sd < 0 ? [-far, near] : sd > 0 ? [-near, far] : [-near, near];
+    };
+    // no other wall may run through the doorway (or the sidelight)
+    if (side && crosses(lines, c, u, ...span(side))) side = 0;
+    if (crosses(lines, c, u, ...span(0))) return null;
+    const [lo, hi] = span(side);
+    // nor overlap a door already placed in the same wall
+    if (doors.some((d) => Math.abs(d.u[0] * u[1] - d.u[1] * u[0]) < 0.34 && Math.abs((c[0] - d.c[0]) * d.u[1] - (c[1] - d.c[1]) * d.u[0]) < 0.4
+      && dot([c[0] - d.c[0], c[1] - d.c[1]], d.u) + lo < d.hi + 0.2 && dot([c[0] - d.c[0], c[1] - d.c[1]], d.u) + hi > d.lo - 0.2)) return null;
+
+    // open leaves must swing free: into the room, else the other way, else the door stays shut
+    const hinge = side ? -side : -pref; // away from the sidelight
+    let open = 0;
+    if (hash(gi * 13 + 1) < OPEN_SHARE) {
+      const want = ((70 + hash(gi * 29 + 5) * 30) * Math.PI) / 180;
+      const hinges = w > 1.4 ? [-1, 1] : [hinge];
+      const swingsFree = (nn: Pt, ang: number) => hinges.every((hs) => {
+        const lw = w > 1.4 ? w / 2 : w;
+        const hinge: Pt = [c[0] + u[0] * hs * (w / 2), c[1] + u[1] * hs * (w / 2)];
+        const dir: Pt = [-u[0] * hs * Math.cos(ang) + nn[0] * Math.sin(ang), -u[1] * hs * Math.cos(ang) + nn[1] * Math.sin(ang)];
+        const a: Pt = [hinge[0] + dir[0] * 0.15 + nn[0] * 0.1, hinge[1] + dir[1] * 0.15 + nn[1] * 0.1];
+        const tip: Pt = [hinge[0] + dir[0] * lw + nn[0] * 0.1, hinge[1] + dir[1] * lw + nn[1] * 0.1];
+        if (lines.some((l) => segHit(a, tip, l.a, l.b))) return false;
+        for (let k = 0; k <= 6; k++) {
+          const q: Pt = [a[0] + ((tip[0] - a[0]) * k) / 6, a[1] + ((tip[1] - a[1]) * k) / 6];
+          const x = Math.floor(q[0] / cs), y = Math.floor(q[1] / cs);
+          if (x < 0 || y < 0 || x >= W || y >= H || cells[y * W + x] === CELL.WALL || cells[y * W + x] === CELL.OUTSIDE) return false;
+        }
+        return true;
+      });
+      const flip: Pt = [-n[0], -n[1]];
+      for (const [nn, ang] of [[n, want], [n, Math.PI / 3], [flip, want], [flip, Math.PI / 3]] as [Pt, number][]) {
+        if (swingsFree(nn, ang)) { n = nn; open = ang; break; }
+      }
+    }
+    for (const r of rooms) perRoom.set(r, [...(perRoom.get(r) ?? []), c]);
+    return { cells: g, c, u, n, w, side, hinge, open, lo, hi };
+  }
 
   // cut the openings out of every wall that runs along them
   let out: [Pt, Pt][] = walls;
@@ -201,13 +317,15 @@ export function doorBoxes(doors: Door[], wallH: number, wallT: number): Record<D
     for (const s of [-1, 1]) add('frame', P(c, u, s * (w / 2)), P(c, u, s * (w / 2 + FRAME)), 0, DOOR_H + FRAME, ft);
     add('frame', P(c, u, -w / 2 - FRAME), P(c, u, w / 2 + FRAME), DOOR_H, FRAME, ft);
     // sidelight: wooden frame around a narrow pane, next to the door frame
-    const s0 = side * (w / 2 + FRAME), s1 = side * (w / 2 + FRAME + SIDE_W), s2 = side * (w / 2 + FRAME + SIDE_W + FRAME);
-    add('wood', P(c, u, s1), P(c, u, s2), 0, DOOR_H + FRAME, ft);
-    add('wood', P(c, u, s0), P(c, u, s1), DOOR_H, FRAME, ft);
-    add('wood', P(c, u, s0), P(c, u, s1), 0, 0.1, ft);
-    add('glass', P(c, u, s0), P(c, u, s1), 0.1, DOOR_H - 0.1, 0.03);
-    // leaves: one, or two for a wide door; hinged away from the sidelight
-    const leaves = w > 1.4 ? [[-1, w / 2], [1, w / 2]] : [[-side, w]];
+    if (side) {
+      const s0 = side * (w / 2 + FRAME), s1 = side * (w / 2 + FRAME + SIDE_W), s2 = side * (w / 2 + FRAME + SIDE_W + FRAME);
+      add('wood', P(c, u, s1), P(c, u, s2), 0, DOOR_H + FRAME, ft);
+      add('wood', P(c, u, s0), P(c, u, s1), DOOR_H, FRAME, ft);
+      add('wood', P(c, u, s0), P(c, u, s1), 0, 0.1, ft);
+      add('glass', P(c, u, s0), P(c, u, s1), 0.1, DOOR_H - 0.1, 0.03);
+    }
+    // leaves: one (hinged away from the sidelight), or two for a wide door
+    const leaves = w > 1.4 ? [[-1, w / 2], [1, w / 2]] : [[d.hinge, w]];
     for (const [hs, lw] of leaves) {
       const hinge = P(c, u, hs * (w / 2));
       const shut: Pt = [-u[0] * hs, -u[1] * hs]; // from the hinge across the opening
