@@ -7,6 +7,10 @@ These rules apply to every AI agent and contributor working in this repository.
 - Merge and push changes into `dev` only. Pull requests target `dev`.
 - Never push or merge to `main`.
 
+## Commits and pushes
+- Never commit or push automatically. Only commit, push or open a pull request when the user explicitly asks for it.
+- Leave changes uncommitted in the working tree until then.
+
 ## Attribution
 - Never add AI attribution to commits, pull requests, issues or comments.
 - No `Co-Authored-By: Claude` (or any other AI) trailers, and no "Generated with Claude Code", "authored by Claude" or similar lines.
