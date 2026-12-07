@@ -1,4 +1,5 @@
 using Ignis.Backend.Config;
+using Ignis.Backend.Drones;
 using Ignis.Backend.Endpoints;
 using Ignis.Backend.Hubs;
 using Ignis.Backend.Interfaces;
@@ -21,6 +22,16 @@ builder.Services.AddSingleton<ISimulationStateRepository, SimulationStateReposit
 builder.Services.AddSingleton<IRoutingService, RoutingService>();
 builder.Services.AddSingleton<ICommandService, CommandService>();
 
+// Drone channel (/drones WebSocket, registry, control)
+builder.Services.AddSingleton<IDroneRegistry, DroneRegistry>();
+builder.Services.AddSingleton<DroneConnectionManager>();
+builder.Services.AddSingleton<IHeartbeatTarget>(sp => sp.GetRequiredService<DroneConnectionManager>());
+builder.Services.AddSingleton<DroneSocketHandler>();
+builder.Services.AddSingleton<WebSocketDroneControl>();
+builder.Services.AddSingleton<IDroneControl, CompositeDroneControl>();
+builder.Services.AddHostedService<HeartbeatWorker>();
+builder.Services.AddHostedService<DroneLinkWorker>();
+
 // Background loop (10 Hz sim tick -> SignalR "State" broadcast)
 builder.Services.AddHostedService<SimulationWorker>();
 
@@ -28,6 +39,11 @@ builder.Services.AddHostedService<SimulationWorker>();
 if (args.Contains("--mock"))
 {
     builder.Services.AddHostedService<MockDroneWorker>();
+
+    // In-process fake drones (cf2, cf3) that obey IDroneControl, no Python needed
+    builder.Services.AddSingleton<MockDroneControl>();
+    builder.Services.AddHostedService(sp => sp.GetRequiredService<MockDroneControl>());
+    builder.Services.AddSingleton<IHeartbeatTarget>(sp => sp.GetRequiredService<MockDroneControl>());
 }
 
 builder.Services.AddSignalR();
@@ -41,6 +57,9 @@ builder.Services.AddCors(o => o.AddPolicy("DevOpen", p => p
 
 var app = builder.Build();
 
+// WebSockets first, so /drones sees the upgrade request before anything else touches it
+app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.FromSeconds(15) });
+
 if (app.Environment.IsDevelopment())
 {
     app.UseCors("DevOpen");
@@ -48,8 +67,10 @@ if (app.Environment.IsDevelopment())
 }
 
 // Endpoints (Minimal API)
+
 app.MapGet("/", () => "Ignis backend running");
 app.MapBuildingEndpoints();
 app.MapHub<SimulationHub>("/hub");
+app.MapDroneEndpoints();
 
 app.Run();

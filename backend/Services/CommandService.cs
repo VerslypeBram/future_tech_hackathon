@@ -9,11 +9,19 @@ namespace Ignis.Backend.Services;
 public class CommandService : ICommandService
 {
     private readonly ISimulationStateRepository _state;
+    private readonly IDroneRegistry _registry;
+    private readonly IDroneControl _drones;
     private readonly ILogger<CommandService> _logger;
 
-    public CommandService(ISimulationStateRepository state, ILogger<CommandService> logger)
+    public CommandService(
+        ISimulationStateRepository state,
+        IDroneRegistry registry,
+        IDroneControl drones,
+        ILogger<CommandService> logger)
     {
         _state = state;
+        _registry = registry;
+        _drones = drones;
         _logger = logger;
     }
 
@@ -46,21 +54,19 @@ public class CommandService : ICommandService
 
             case CommandType.LandAll:
                 _state.SetPhase(Phase.LandingAll);
-                // TODO (#11): send drone_cmd land to every drone over /drones
+                foreach (var info in _registry.GetAll())
+                    _ = _drones.LandAsync(info.Id);
                 return new AlertDto(AlertLevel.Critical, "Alle drones landen");
 
             case CommandType.CutLink:
                 if (cmd.DroneId is null) return null;
-                _state.Mutate(w =>
-                {
-                    var d = w.Drones.FirstOrDefault(x => x.Id == cmd.DroneId);
-                    if (d is not null) d.LinkOk = false;
-                });
-                // TODO (#7): stop heartbeat for this drone
+                // Stops heartbeats to this drone (drone layer self-lands); LOST after 2 s without telemetry.
+                _registry.CutLink(cmd.DroneId);
                 return new AlertDto(AlertLevel.Warning, $"Verbinding met {cmd.DroneId} verbroken", cmd.DroneId);
 
             case CommandType.Reset:
                 _state.Reset();
+                _registry.RestoreAllLinks();
                 return new AlertDto(AlertLevel.Info, "Scenario gereset");
 
             default:
