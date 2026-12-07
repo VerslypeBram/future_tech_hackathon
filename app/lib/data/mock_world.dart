@@ -6,16 +6,17 @@ import '../models/models.dart';
 /// This is NOT the real simulation (that lives in /drones and /backend);
 /// it only plays the same scenario in the same contract format.
 ///
-/// Scenario:
-/// 1. Start: the building was already mapped before the emergency
-///    (phase READY_FOR_EMERGENCY, all cells known, full scan point cloud),
-///    drones in their docks.
-/// 2. After [autoAlarmAfter] seconds (or `trigger_alarm` / `ignite`) a fire
-///    starts in the lab: phase ALARM, drones launch and patrol the rooms.
-///    Fire and smoke spread; hazards and persons only become `discovered`
-///    when a drone sees them.
-/// 3. `start_mapping` replays the mapping run live (the map and point cloud
-///    grow), ending in MAPPING_COMPLETE; `approve_map` → READY_FOR_EMERGENCY.
+/// Scenario (phase rules as in `backend/Simulation/PhaseMachine.cs`):
+/// 1. Start: PRE_MAPPING, nothing known yet, drones in their docks.
+/// 2. `start_mapping` (only in PRE_MAPPING) runs the mapping flight live
+///    (the map and point cloud grow), ending in MAPPING_COMPLETE.
+/// 3. `approve_map` (only in MAPPING_COMPLETE) → READY_FOR_EMERGENCY.
+/// 4. `trigger_alarm` (only in READY_FOR_EMERGENCY), or [autoAlarmAfter]
+///    seconds in READY: a fire starts in the lab, phase ALARM, drones launch
+///    and patrol the rooms. Fire and smoke spread; hazards and persons only
+///    become `discovered` when a drone sees them.
+/// A command that is not allowed in the current phase changes nothing and
+/// raises a warning alert, like the backend does.
 ///
 /// Scan points come from simulated Multi-ranger (front/back/left/right/up)
 /// and Flow deck (down) distance sensors at 20 Hz, like a real Crazyflie.
@@ -33,7 +34,7 @@ class MockWorld {
   static const seeRadius = 4.0; // m, detection range for fire / persons
 
   /// Seconds in READY_FOR_EMERGENCY before the fire starts by itself
-  /// (null = only on command).
+  /// (null = only on command, the default).
   final double? autoAlarmAfter;
 
   late final MapData map = _buildMap();
@@ -53,17 +54,19 @@ class MockWorld {
   final List<double> _newPoints = [];
   bool _cloudReset = true;
 
-  MockWorld({this.autoAlarmAfter = 8}) {
+  MockWorld({this.autoAlarmAfter}) {
     reset();
   }
 
   // --- public API -----------------------------------------------------------
 
-  /// Back to the start of the scenario: mapped building, drones docked.
-  void reset() {
+  /// Back to the start of the scenario: nothing mapped, drones docked.
+  void reset() => _initEntities();
+
+  /// Mock-only shortcut: runs the mapping flight in fast-forward and approves
+  /// the map, so the scenario is READY_FOR_EMERGENCY with a full point cloud.
+  void skipToReady() {
     _initEntities();
-    // Fast-forward the mapping run, so the map and the point cloud are the
-    // result of an actual (simulated) scan.
     _startMapping(silent: true);
     for (var i = 0; i < 6000 && _phase == 'MAPPING'; i++) {
       step(0.05);
@@ -100,15 +103,19 @@ class MockWorld {
     switch (cmd.type) {
       case 'reset':
         reset();
+        _pendingAlerts.add(const Alert(level: 'info', text: 'Scenario gereset'));
       case 'start_mapping':
-        if (_phase != 'ALARM' && _phase != 'MAPPING') {
+        if (_allowed('PRE_MAPPING')) {
           _initEntities();
           _startMapping();
         }
       case 'approve_map':
-        if (_phase == 'MAPPING_COMPLETE') _setPhase('READY_FOR_EMERGENCY');
+        if (_allowed('MAPPING_COMPLETE')) {
+          _setPhase('READY_FOR_EMERGENCY');
+          _pendingAlerts.add(const Alert(level: 'info', text: 'Kaart goedgekeurd'));
+        }
       case 'trigger_alarm':
-        _alarm();
+        if (_allowed('READY_FOR_EMERGENCY')) _alarm();
       case 'ignite':
         final c = cmd.cell;
         if (c != null && _isOpen(c[0], c[1])) {
@@ -126,6 +133,13 @@ class MockWorld {
           _pendingAlerts.add(Alert(level: 'warning', text: 'Verbinding met ${d.id} verbroken: drone landt', targetId: d.id));
         }
     }
+  }
+
+  /// True when the phase is [phase]; otherwise queues the backend's refusal.
+  bool _allowed(String phase) {
+    if (_phase == phase) return true;
+    _pendingAlerts.add(Alert(level: 'warning', text: 'Niet mogelijk in fase $_phase'));
+    return false;
   }
 
   void step(double dt) {
