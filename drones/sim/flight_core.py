@@ -14,6 +14,7 @@ from abc import ABC, abstractmethod
 
 import numpy as np
 
+from . import faults as fl
 from .dynamics import RigidBody, cross3, rotation_to_quat, rotation_to_rpy, rpy_to_rotation
 from .params import DEFAULT_PARAMS, GRAVITY, INNER_RATE_HZ, OUTER_RATE_HZ, CrazyflieParams
 from .planner import PythonPlanner
@@ -53,6 +54,12 @@ class FlightCore(ABC):
         self.motors_on = False
         self.battery = 1.0
 
+        # Injected faults (sim/faults.py)
+        self.faults = set()
+        self.ranger_failed = {}        # direction -> "null" | "stuck"
+        self.ranger_stuck = {}         # direction -> frozen value, filled by whoever reads the ranger
+        self.flow_drift = 0.0          # m, error of the height estimate without a working Flow deck
+
         self._dt = 1.0 / INNER_RATE_HZ
         self._outer_every = INNER_RATE_HZ // OUTER_RATE_HZ
         self._tick = 0
@@ -64,6 +71,8 @@ class FlightCore(ABC):
         """Take off vertically to an absolute height (m) above the floor."""
         if self.battery <= LOW_BATTERY or self.hl_state in (TAKEOFF, FLYING):
             return False
+        if self.faults & {fl.MOTOR, fl.FLOW, fl.BATTERY_EMPTY}:
+            return False  # the preflight check of a real drone would refuse too
         self.motors_on = True
         self.hl_state = TAKEOFF
         self._reset_controller()
@@ -120,7 +129,82 @@ class FlightCore(ABC):
             "hl_state": self.hl_state,
             "motors_on": self.motors_on,
             "docked": self.docked,
+            "faults": self.fault_labels(),
         }
+
+    # ----------------------------------------------------------- faults
+
+    def inject_fault(self, name):
+        """Switch on a simulated hardware fault (names in sim/faults.py)."""
+        if name not in fl.FAULT_NAMES:
+            raise ValueError(f"unknown fault {name!r}, expected one of {', '.join(fl.FAULT_NAMES)}")
+        self.faults.add(name)
+        if name == fl.MOTOR:
+            self.body.motor_gain[fl.FAILED_MOTOR] = 0.0
+            self._emergency_landing()
+        elif name == fl.RANGER:
+            self.fail_ranger(["front"])
+        elif name == fl.BATTERY_EMPTY:
+            self.battery = 0.0  # _update_battery cuts the motors
+        elif name == fl.FLOW:
+            self._flow_landing()
+
+    def fail_ranger(self, directions=fl.RANGER_DIRECTIONS, mode=fl.RANGER_NULL):
+        """Break some Multi-ranger directions: `null` (no reading) or `stuck` (last value stays)."""
+        if mode not in (fl.RANGER_NULL, fl.RANGER_STUCK):
+            raise ValueError(f"mode must be null or stuck, got {mode!r}")
+        for direction in directions:
+            if direction not in fl.RANGER_DIRECTIONS:
+                raise ValueError(f"unknown ranger direction {direction!r}")
+            self.ranger_failed[direction] = mode
+            self.ranger_stuck.pop(direction, None)
+        self.faults.add(fl.RANGER)
+
+    def clear_faults(self):
+        self.faults.clear()
+        self.ranger_failed.clear()
+        self.ranger_stuck.clear()
+        self.flow_drift = 0.0
+        self.body.motor_gain[:] = 1.0
+
+    def fault_labels(self):
+        """Labels for telemetry.faults / state.drones[].faults, e.g. ["motor_m2", "ranger_front"]."""
+        labels = []
+        if fl.MOTOR in self.faults:
+            labels.append(f"motor_m{fl.FAILED_MOTOR + 1}")
+        labels += [f"ranger_{d}" for d in fl.RANGER_DIRECTIONS if d in self.ranger_failed]
+        for name in (fl.FLOW, fl.TEMP_SENSOR):
+            if name in self.faults:
+                labels.append(name)
+        if self.faults & {fl.BATTERY_DRAIN, fl.BATTERY_EMPTY}:
+            labels.append("battery")
+        return labels
+
+    def _emergency_landing(self):
+        """Motor failure: high enough, try a controlled landing; too low, the drone just crashes."""
+        if not self.motors_on:
+            return
+        height = float(self.body.pos[2] - self.body.ground_z)
+        if height >= fl.EMERGENCY_MIN_HEIGHT and self.hl_state in (TAKEOFF, FLYING, LANDING):
+            self.land(0.0, max(1.0, height / fl.EMERGENCY_DESCENT_SPEED))
+        else:
+            self.stop()
+
+    def _flow_landing(self):
+        """Flow deck gone: the height estimate drifts, so land by itself, slowly."""
+        if self.motors_on and self.hl_state in (TAKEOFF, FLYING):
+            height = float(self.body.pos[2] - self.body.ground_z)
+            self.land(0.0, max(3.0, height / fl.FLOW_LAND_DESCENT_SPEED))
+
+    def _update_faults(self):
+        if fl.FLOW in self.faults:
+            # the estimate only drifts while flying, a drone on the ground knows where it is
+            self.flow_drift = (min(fl.FLOW_DRIFT_MAX, self.flow_drift + fl.FLOW_DRIFT_RATE * self._dt)
+                               if self.motors_on else 0.0)
+            self._flow_landing()
+        # A drone with a dead motor is done once it touches the ground
+        if fl.MOTOR in self.faults and self.motors_on and self.body.on_ground:
+            self.stop()
 
     @property
     def yaw(self):
@@ -153,6 +237,8 @@ class FlightCore(ABC):
         self._tick += 1
         self._update_state()
         self._update_battery()
+        if self.faults:
+            self._update_faults()
 
     def _update_state(self):
         if self.hl_state == TAKEOFF and self._plan_finished():
@@ -168,12 +254,13 @@ class FlightCore(ABC):
 
     def _update_battery(self):
         p = self.params
+        drain = fl.BATTERY_DRAIN_FACTOR if fl.BATTERY_DRAIN in self.faults else 1.0
         if self.motors_on:
-            self.battery -= self._dt / p.battery_flight_time_s
+            self.battery -= drain * self._dt / p.battery_flight_time_s
         elif self.docked:
             self.battery += self._dt / p.battery_charge_time_s
         else:
-            self.battery -= self._dt * p.battery_idle_ratio / p.battery_flight_time_s
+            self.battery -= drain * self._dt * p.battery_idle_ratio / p.battery_flight_time_s
         self.battery = min(1.0, max(0.0, self.battery))
         if self.battery <= 0.0 and self.motors_on:
             self.stop()
