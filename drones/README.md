@@ -53,10 +53,13 @@ The app does nothing until the first heartbeat arrives, and only acts when the d
 Needs Linux or WSL2 with `sudo apt install gcc-arm-none-eabi build-essential python3 rsync`.
 
 ```bash
-bash drones/scripts/build_linkloss_app.sh   # -> drones/firmware_apps/linkloss_land/build/cf21bl.bin
+bash drones/scripts/build_linkloss_app.sh                  # Crazyflie 2.1 Brushless -> build/cf21bl.bin
+PLATFORM=cf2 bash drones/scripts/build_linkloss_app.sh     # standard Crazyflie 2.1  -> build/cf2.bin
 ```
 
-The firmware Makefiles cannot handle spaces in paths. If the repo path has one, the script builds in a copy under `~/.cache/ignis-fw-build` and copies the result back.
+Never flash `cf21bl.bin` on a standard 2.1 or `cf2.bin` on a Brushless.
+
+The app is built on the firmware **release tag 2026.08** (`FIRMWARE_REF`, default `2026.08`), not on the commit the `/firmware` submodule points at (`2026.08-107-g2231bbfe`, 107 development commits later). Our first flights ran a build of that dev commit, and with it drone 02's Flow deck camera read all zeros. The script exports the tag with `git archive` into `~/.cache/ignis-fw-build` (this also avoids the spaces in the repo path, which the firmware Makefiles cannot handle) and writes the used ref to `build/<platform>.firmware-ref`. `FIRMWARE_REF=HEAD` builds on the submodule commit.
 
 ### Test without hardware
 
@@ -70,11 +73,31 @@ It covers: no landing before the first heartbeat, no landing at exactly 2000 ms,
 
 One behaviour to know: if the link is already lost and the drone is then flown by something else (e.g. cfclient), it lands immediately.
 
-### Flash and test on hardware (not verified yet)
+### Flash and test on hardware
 
-The hardware test has not been completed, so the on-board behaviour is untested. This runs only on a real Crazyflie 2.1 Brushless or in full SITL such as CrazySim, not in our Python sim.
+Verified on a standard Crazyflie 2.1 with the dev-commit build: the app boots, the heartbeat param works and the ground test passes. The landing in flight is **not verified yet**, and the 2026.08 build has not been on a drone yet.
 
-- Flash with the radio bootloader: `cfloader flash drones/firmware_apps/linkloss_land/build/cf21bl.bin stm32-fw -w radio://0/80/2M` (or press the power button next to M1 for 3 s until M2 and M3 blink blue, and leave out `-w`).
-- **Do not flash over USB DFU.** Bitcraze documents DFU as a recovery mode. Our attempt left a drone that no longer booted (solid blue M2, `Descriptor Request Failed` on USB), and even a plain `cf21bl` build did not start. The cause is not found. Use the radio bootloader.
-- Then `python drones/tools/linkloss_test.py` (ground, no motors), `--hover-only` (hover, failsafe not tested) and `--fly` (the real test). Fly at 0.3 m first, with a Flow deck, a clear area and a hand on the power button.
-- On Windows, `cflib` 0.1.34 needs the **libusb-win32** driver for the Crazyradio (Zadig), not WinUSB.
+- Find the radio address in cfclient (Connect > Configure 2.x). Team drone 02 is `radio://0/84/2M/E7E7E7E702`. Do not press *Write* there.
+- Flash with the radio bootloader: `cfloader flash drones/firmware_apps/linkloss_land/build/cf2.bin stm32-fw -w <uri>`.
+- **Do not flash over USB DFU.** Bitcraze documents DFU as a recovery mode. Our attempt left a Brushless drone that no longer booted (solid blue M2, `Descriptor Request Failed` on USB). Use the radio bootloader.
+- On Windows, `cflib` 0.1.34 needs the **libusb-win32** driver (Zadig) for the Crazyradio and for the Crazyflie USB device, not WinUSB.
+
+Run the steps in this order and only go on after a PASS:
+
+```bash
+python drones/tools/linkloss_test.py --uri <uri>                # 1. ground: motors never spin
+python drones/tools/linkloss_test.py --uri <uri> --handheld     # 2. no motors: does the Flow deck track this floor?
+python drones/tools/linkloss_test.py --uri <uri> --preflight    # 3. all flight checks, no takeoff
+python drones/tools/linkloss_test.py --uri <uri> --hover-only   # 4. hover 0.3 m, land by script
+python drones/tools/linkloss_test.py --uri <uri> --fly          # 5. stop heartbeat, the app must land
+```
+
+Safety rules in the script (`drones/tools/flight_safety.py`, tested by `python -m unittest drones.tests.test_flight_safety`):
+
+- **No takeoff** when the battery is below 3.9 V, USB is plugged in, there is no Flow deck, or the height is outside 0.2-0.5 m.
+- The Kalman estimator is reset before takeoff and must settle within 10 s at (0, 0). The first hover test skipped this and flew into a wall.
+- **Emergency stop** (motors off, the drone drops from 0.3 m) when it drifts more than `--max-drift` (0.15 m) from the takeoff point, tilts more than 20 deg, climbs 0.25 m above the target, the Kalman x/y variance goes above 0.01 m^2 (the Flow deck lost the floor), telemetry is older than 0.5 s, or you press Ctrl+C. Power-cycle the drone afterwards.
+- `--handheld`: hold the drone ~30 cm over the test floor, and move it sideways. `squal` must be well above 0 and x/y must follow your hand. If x/y does not follow, do not fly on that floor.
+- Fly over a floor with texture (the Flow deck cannot see plain glossy floors), at least 1.5 m from walls, nobody within 2 m.
+- Drone 02 has no Multiranger, so it does not see walls. The drift check uses the drone's own position estimate: it catches drift the estimator sees, and the variance check catches a lost Flow deck. A slow slide the estimator does not notice is not caught, so keep the distance to walls.
+- `--hover-only` fails when the app went to LANDING at any moment during the hover, not only at the end.
