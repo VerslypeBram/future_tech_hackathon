@@ -10,7 +10,7 @@ namespace Ignis.Backend.Simulation;
 /// Pure logic: no SignalR, no DI, no clock. Not thread-safe; the caller serializes access.
 /// Spread logic, the phase machine and the scenario build on top of this (issue #8).
 /// </summary>
-public class World
+public class World : IGrid
 {
     public static readonly HazardType[] HazardTypes = Enum.GetValues<HazardType>();
 
@@ -68,6 +68,10 @@ public class World
     public CellType CellAt(int cx, int cy) => _cells[Index(cx, cy)];
 
     /// <summary>Anything that is not a wall (floor, door, window, exit).</summary>
+    /// <summary>Can a person or drone path go through this cell (floor, door, exit; not walls or windows).</summary>
+    public bool IsWalkable(int cx, int cy)
+        => InBounds(cx, cy) && CellAt(cx, cy) is CellType.Floor or CellType.Door or CellType.Exit;
+
     public bool IsOpen(int cx, int cy) => InBounds(cx, cy) && CellAt(cx, cy) != CellType.Wall;
 
     /// <summary>Cell center in meters (contract: ((cx+0.5)*cellSize, (cy+0.5)*cellSize)).</summary>
@@ -209,8 +213,15 @@ public class World
     public void SetIntensity(HazardType type, int cx, int cy, double intensity)
     {
         if (!IsOpen(cx, cy)) return;
-        _intensity[type][Index(cx, cy)] = Math.Clamp(intensity, 0, 1);
+        var value = Math.Clamp(intensity, 0, 1);
+        var i = Index(cx, cy);
+        if (_intensity[type][i] == value) return;
+        _intensity[type][i] = value;
+        HazardVersion++;
     }
+
+    /// <summary>Goes up every time any hazard changes (lets routing recompute only when needed).</summary>
+    public long HazardVersion { get; private set; }
 
     /// <summary>Add to the intensity (clamped to 0..1).</summary>
     public void AddIntensity(HazardType type, int cx, int cy, double delta)
@@ -242,6 +253,7 @@ public class World
             Array.Clear(_intensity[type]);
             Array.Clear(_discovered[type]);
         }
+        HazardVersion++;
     }
 
     // --- Contract --------------------------------------------------------

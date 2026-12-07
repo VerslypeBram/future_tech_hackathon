@@ -16,12 +16,12 @@ import asyncio
 import json
 import logging
 import math
-import re
 from pathlib import Path
 
 import websockets
 
 from .sim import Swarm
+from .sim.decks import FlowDeck, Grid, LedDeck, MultiRanger
 from .sim.flight_core import FLYING, IDLE, LANDED, LANDING, STOPPED, TAKEOFF
 
 log = logging.getLogger("bridge")
@@ -30,9 +30,7 @@ TELEMETRY_HZ = 20
 HEARTBEAT_TIMEOUT_S = 2.0
 FAILSAFE_DESCENT_SPEED = 0.8   # m/s
 MAX_HEIGHT = 2.4               # m, geofence ceiling
-RANGER_MAX = 4.0               # m, multi-ranger out of range (placeholder until the simulated decks, #4)
 DEFAULT_MAP = Path(__file__).resolve().parent.parent / "shared" / "map.json"
-LED_PATTERN = re.compile(r"^#[0-9a-fA-F]{6}$")
 
 # flight core hl_state -> contract hlState
 HL_STATE = {
@@ -89,12 +87,15 @@ class CommandRejected(Exception):
 
 
 class DroneBridge:
-    def __init__(self, url, swarm: Swarm, geofence: Geofence):
+    def __init__(self, url, swarm: Swarm, geofence: Geofence, grid: Grid):
         self.url = url
         self.swarm = swarm
         self.geofence = geofence
         self.ws = {d.id: None for d in swarm}  # drone id -> its own socket (None while disconnected)
-        self.leds = {d.id: "#000000" for d in swarm}
+        self.grid = grid
+        self.ranger = MultiRanger()
+        self.flow = {d.id: FlowDeck(seed=i) for i, d in enumerate(swarm)}
+        self.leds = {d.id: LedDeck() for d in swarm}
         self.last_heartbeat = {d.id: -math.inf for d in swarm}
         self._link_lost = {d.id: True for d in swarm}
 
@@ -228,10 +229,7 @@ class DroneBridge:
         elif cmd == "stop":
             drone.stop()
         elif cmd == "set_led":
-            rgb = str(args["rgb"])
-            if not LED_PATTERN.match(rgb):
-                raise ValueError(f"rgb must look like #rrggbb, got {rgb!r}")
-            self.leds[drone.id] = rgb.lower()
+            self.leds[drone.id].set(args["rgb"])
         else:
             raise CommandRejected(f"unknown cmd {cmd!r}")
 
@@ -239,7 +237,8 @@ class DroneBridge:
 
     def telemetry(self, drone):
         b = drone.body
-        x, y, z = (round(float(v), 3) for v in b.pos)
+        pose = (float(b.pos[0]), float(b.pos[1]), float(b.pos[2]), math.degrees(drone.yaw))
+        x, y, z = (round(v, 3) for v in pose[:3])
         vx, vy, vz = (round(float(v), 3) for v in b.vel)
         return {
             "type": "telemetry",
@@ -248,9 +247,8 @@ class DroneBridge:
             "vx": vx, "vy": vy, "vz": vz,
             "yaw": round(math.degrees(drone.yaw), 1),
             "battery": round(drone.battery, 3),
-            "ranger": {"front": RANGER_MAX, "back": RANGER_MAX, "left": RANGER_MAX,
-                       "right": RANGER_MAX, "up": RANGER_MAX},
-            "flowZ": round(max(0.0, float(b.pos[2]) - b.ground_z), 3),
+            "ranger": self.ranger.read(pose, self.grid),
+            "flowZ": self.flow[drone.id].read(pose, floor_z=b.ground_z),
             "hlState": HL_STATE[drone.hl_state],
-            "led": self.leds[drone.id],
+            "led": self.leds[drone.id].color,
         }

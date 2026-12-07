@@ -9,6 +9,7 @@ import asyncio
 import logging
 
 from .bridge import DEFAULT_MAP, DroneBridge, Geofence, load_map, spawn_points
+from .sim.decks import Grid
 from .sim import Swarm, firmware_available
 
 
@@ -36,7 +37,7 @@ def main():
     url = args.url or f"ws://{args.host}:{args.port}/drones"
     logging.info("%d drones (%s core), backend %s", len(swarm), next(iter(swarm)).core_name, url)
 
-    bridge = DroneBridge(url, swarm, Geofence.from_map(building))
+    bridge = DroneBridge(url, swarm, Geofence.from_map(building), Grid.from_map(building))
     try:
         asyncio.run(bridge.run())
     except KeyboardInterrupt:
