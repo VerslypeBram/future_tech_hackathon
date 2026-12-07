@@ -1,4 +1,4 @@
-"""Validate shared/map.json and shared/samples/*.json against shared/schemas.
+"""Validate shared/map.json, shared/floors/*.json and shared/samples/*.json against shared/schemas.
 
     pip install jsonschema
     python shared/tools/validate.py
@@ -27,6 +27,7 @@ def check(name, doc):
 
 ok = True
 targets = [("map", SHARED / "map.json")]
+targets += [("map", p) for p in sorted((SHARED / "floors").glob("*.json"))]  # other storeys
 targets += [(p.stem, p) for p in sorted((SHARED / "samples").glob("*.json"))]
 for name, path in targets:
     doc = load(path)

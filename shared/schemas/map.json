@@ -57,6 +57,10 @@
               "maxItems": 2,
               "description": "Grid cell [cx, cy]"
             }
+          },
+          "void": {
+            "type": "boolean",
+            "description": "Optional: open to the floor below (atrium on upper floors), no floor slab"
           }
         },
         "required": [
@@ -106,6 +110,104 @@
           "x",
           "y",
           "z"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "name": {
+      "type": "string",
+      "description": "Optional display name, e.g. 'Penta P.0'"
+    },
+    "floor": {
+      "type": "integer",
+      "description": "Optional storey number, 0 = ground floor"
+    },
+    "originX": {
+      "type": "number",
+      "description": "Optional: where cell (0,0) of this floor sits in building meters (x). 0 for the ground floor"
+    },
+    "originY": {
+      "type": "number",
+      "description": "Optional: same for y"
+    },
+    "walls": {
+      "type": "array",
+      "description": "Optional, viewer only: interior walls as straight lines [x1, y1, x2, y2] in meters, traced from the plan. The grid stays the truth for walking and flying.",
+      "items": {
+        "type": "array",
+        "items": {
+          "type": "number"
+        },
+        "minItems": 4,
+        "maxItems": 4
+      }
+    },
+    "outline": {
+      "type": "array",
+      "description": "Optional, viewer only: facade polygon in meters, counter-clockwise, [[x, y], ...]",
+      "items": {
+        "type": "array",
+        "items": {
+          "type": "number"
+        },
+        "minItems": 2,
+        "maxItems": 2
+      }
+    },
+    "stairs": {
+      "type": "array",
+      "description": "Optional, viewer only: stairs to draw as steps",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "seating",
+              "stair"
+            ]
+          },
+          "from": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 2,
+            "maxItems": 2,
+            "description": "Bottom end centre [x, y] in meters"
+          },
+          "to": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 2,
+            "maxItems": 2,
+            "description": "Top end centre [x, y] in meters"
+          },
+          "width": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          },
+          "z0": {
+            "type": "number"
+          },
+          "z1": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "from",
+          "to",
+          "width",
+          "z0",
+          "z1"
         ],
         "additionalProperties": false
       }
