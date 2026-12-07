@@ -31,10 +31,21 @@ class LandAllButton extends ConsumerWidget {
   }
 }
 
-/// `⋯` menu in the drone card header with *Verbinding verbreken* (asks for
-/// confirmation) → `cut_link` for this drone.
+/// Faults the jury can inject (`inject_fault`): (contract value, label, icon).
+const injectableFaults = [
+  ('motor', 'Motor uitvallen', Icons.settings_outlined),
+  ('ranger', 'Afstandssensor stuk', Icons.sensors_off),
+  ('flow', 'Flowsensor stuk', Icons.air),
+  ('temp_sensor', 'Temperatuursensor stuk', Icons.thermostat),
+  ('battery_empty', 'Batterij leeg', Icons.battery_0_bar),
+];
+
+/// `⋯` menu in the drone card header: *Verbinding verbreken* (asks for
+/// confirmation) → `cut_link`, and *Fout injecteren* → `inject_fault` for
+/// this drone.
 class CutLinkMenu extends ConsumerWidget {
   static const _cut = 'cut_link';
+  static const _faultPrefix = 'fault:';
 
   final Drone drone;
 
@@ -46,12 +57,44 @@ class CutLinkMenu extends ConsumerWidget {
   /// Only a connected, flying drone has a link worth cutting.
   static bool canCut(Drone d) => d.linkOk && isFlying(d);
 
+  /// A crashed drone is out of the mission until reset: nothing to break.
+  static bool canInject(Drone d) => d.mode != 'CRASHED' && d.mode != 'LOST';
+
+  PopupMenuItem<String> _item(String value, IconData icon, String text, {required bool on, Color? color}) {
+    return PopupMenuItem(
+      value: value,
+      enabled: on,
+      padding: EdgeInsets.zero,
+      // The menu opens over the 3D view (iframe on web).
+      child: PointerInterceptor(
+        child: Container(
+          height: 48,
+          alignment: Alignment.centerLeft,
+          padding: const EdgeInsets.symmetric(horizontal: AppSpace.lg),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 20, color: on ? color ?? AppColors.ink : AppColors.inkTertiary),
+              const SizedBox(width: AppSpace.sm),
+              Flexible(child: Text(text, maxLines: 1, overflow: TextOverflow.ellipsis)),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     return PopupMenuButton<String>(
       tooltip: 'Meer acties voor ${droneName(drone.id)}',
       icon: const Icon(Icons.more_horiz),
-      onSelected: (_) async {
+      onSelected: (value) async {
+        if (value.startsWith(_faultPrefix)) {
+          final fault = value.substring(_faultPrefix.length);
+          await sendCommand(ref, Command('inject_fault', droneId: drone.id, fault: fault));
+          return;
+        }
         final ok = await confirmDialog(
           context,
           title: 'Verbinding met ${droneName(drone.id)} verbreken?',
@@ -61,27 +104,15 @@ class CutLinkMenu extends ConsumerWidget {
         if (ok) await sendCommand(ref, Command(_cut, droneId: drone.id));
       },
       itemBuilder: (_) => [
-        PopupMenuItem(
-          value: _cut,
-          enabled: canCut(drone) && enabled,
-          padding: EdgeInsets.zero,
-          // The menu opens over the 3D view (iframe on web).
-          child: PointerInterceptor(
-            child: Container(
-              height: 48,
-              alignment: Alignment.centerLeft,
-              padding: const EdgeInsets.symmetric(horizontal: AppSpace.lg),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(Icons.wifi_off, size: 20, color: canCut(drone) && enabled ? AppColors.critical : AppColors.inkTertiary),
-                  const SizedBox(width: AppSpace.sm),
-                  const Flexible(child: Text('Verbinding verbreken', maxLines: 1, overflow: TextOverflow.ellipsis)),
-                ],
-              ),
-            ),
-          ),
+        _item(_cut, Icons.wifi_off, 'Verbinding verbreken', on: canCut(drone) && enabled, color: AppColors.critical),
+        const PopupMenuDivider(height: 1),
+        PopupMenuItem<String>(
+          enabled: false,
+          height: 32,
+          child: Text('FOUT INJECTEREN', style: AppText.overline),
         ),
+        for (final (fault, label, icon) in injectableFaults)
+          _item('$_faultPrefix$fault', icon, label, on: canInject(drone) && enabled),
       ],
     );
   }

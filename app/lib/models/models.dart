@@ -332,6 +332,11 @@ class Alert {
 
   const Alert({required this.level, required this.text, this.targetId, this.code});
 
+  /// A refused command is feedback, not an emergency: always a small toast
+  /// (`warning`), never the red critical banner.
+  Alert get normalized =>
+      code == 'COMMAND_REJECTED' && level == 'critical' ? Alert(level: 'warning', text: text, targetId: targetId, code: code) : this;
+
   factory Alert.fromJson(Map<String, dynamic> j) => Alert(
         level: j['level'] as String? ?? 'info',
         text: j['text'] as String? ?? '',

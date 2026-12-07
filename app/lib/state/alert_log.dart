@@ -33,7 +33,7 @@ class AlertLogNotifier extends Notifier<List<LogEntry>> {
   }
 
   void push(Alert a, {DateTime? at}) {
-    state = [LogEntry(_next++, a, at ?? DateTime.now()), ...state.take(max - 1)];
+    state = [LogEntry(_next++, a.normalized, at ?? DateTime.now()), ...state.take(max - 1)];
   }
 
   /// Fresh start (scenario reset).
