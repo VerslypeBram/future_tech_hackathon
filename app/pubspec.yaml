@@ -1,0 +1,36 @@
+name: drone_app
+description: "A new Flutter project."
+publish_to: 'none'
+version: 0.1.0+1
+
+environment:
+  sdk: ^3.13.7
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_riverpod: ^3.5.0
+  pointer_interceptor: ^0.10.1+3
+  shared_preferences: ^2.5.6
+  signalr_netcore: ^1.4.4
+  web: ^1.1.2
+  webview_flutter: ^4.14.1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/viewer/
+  # Variable fonts (SIL OFL, see assets/fonts/OFL-*.txt); weights are set via
+  # FontVariation in lib/ui/theme/theme.dart.
+  fonts:
+    - family: Inter
+      fonts:
+        - asset: assets/fonts/Inter.ttf
+    - family: Montserrat
+      fonts:
+        - asset: assets/fonts/Montserrat.ttf
